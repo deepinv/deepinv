@@ -5,7 +5,6 @@ from .noise import PoissonNoise
 
 import torch
 import math
-from functools import partial
 from typing import Callable
 from deepinv.physics.functional import (
     conv2d,
@@ -15,23 +14,6 @@ from deepinv.physics.functional import (
     rotate_adjoint,
     gaussian_blur,
 )
-
-
-def _linear_cdr(d: torch.Tensor, a: float, c: float) -> torch.Tensor:
-    r"""
-    Collimator-detector response width :math:`\text{FWHM}(d) = ad + c`, in mm.
-
-    Linear fit to the geometric response :math:`D(L_\text{eff} + d + b)/L_\text{eff}`
-    combined in quadrature with the intrinsic detector resolution, so
-    :math:`a \approx D/L_\text{eff}` (hole diameter / effective hole length) and
-    :math:`c` absorbs the zero-distance geometric term and the intrinsic resolution.
-    Calibrate per scanner.
-
-    :param torch.Tensor d: source-to-collimator distances in mm.
-    :param float a: slope, dimensionless.
-    :param float c: intercept in mm.
-    """
-    return a * d + c
 
 
 class SPECT(LinearPhysics):
@@ -66,8 +48,12 @@ class SPECT(LinearPhysics):
     :param Callable cdr_fwhm: collimator-detector response width in mm as a function of
         depth in mm. Defaults to :math:`ad + c` with `(a, c) = cdr_params`. Replace it to
         substitute a measured or non-Gaussian response.
-    :param tuple cdr_params: `(a, c)` of the default linear response, see :func:`_linear_cdr`.
-        The defaults are placeholders; calibrate per scanner.
+    :param tuple cdr_params: `(a, c)` of the default linear response :math:`ad + c` in mm.
+        Linear fit to the geometric response
+        :math:`D(L_\text{eff} + d + b)/L_\text{eff}` combined in quadrature with the intrinsic
+        detector resolution, so :math:`a \approx D/L_\text{eff}` (hole diameter / effective hole
+        length) and :math:`c` absorbs the zero-distance geometric term and the intrinsic
+        resolution. The defaults are placeholders; calibrate per scanner.
     :param int view_chunk: number of views projected per iteration. `None` processes all
         views at once (fastest, highest peak memory, which scales as
         `B * n_view * n_x * n_y * n_z`). Lower it to 8-16 for large volumes.
@@ -129,7 +115,8 @@ class SPECT(LinearPhysics):
         self.view_chunk = view_chunk
 
         if cdr_fwhm is None:
-            cdr_fwhm = partial(_linear_cdr, a=cdr_params[0], c=cdr_params[1])
+            a, c = cdr_params
+            cdr_fwhm = lambda d: a * d + c
         self.cdr_fwhm = cdr_fwhm
 
         dtype = torch.get_default_dtype()
@@ -316,11 +303,9 @@ class SPECT(LinearPhysics):
 
     def _fold(self, x: torch.Tensor, n_view: int) -> torch.Tensor:
         r"""
-        Replicate a volume across views and lay it out as planes.
+        Replicate a volume across views and lay it out as planes:
         ``(B, 1, n_x, n_y, n_z) -> (B*L, n_z, n_x, n_y)``, flat batch index ``b*L + l``.
-
-        ``(B, 1, n_x, n_y, n_z) -> (B*L, n_z, n_x, n_y)``. This is the peak-memory step
-        (``B * L * n_x * n_y * n_z``), and what ``view_chunk`` slices.
+        This is the peak-memory step (``B * L * n_x * n_y * n_z``), and what ``view_chunk`` slices.
         """
         return self._to_planes(x.expand(-1, n_view, -1, -1, -1))
 
