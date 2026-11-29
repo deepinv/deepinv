@@ -56,6 +56,7 @@ Operators
    deepinv.physics.Tomography
    deepinv.physics.TomographyWithAstra
    deepinv.physics.PET
+   deepinv.physics.SPECT
    deepinv.physics.Pansharpen
    deepinv.physics.CompressiveSpectralImaging
    deepinv.physics.HyperSpectralUnmixing
