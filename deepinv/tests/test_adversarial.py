@@ -107,6 +107,58 @@ def test_adversarial_training(combo_name, imsize, device, physics, dataset):
     assert final_test["PSNR"] > 0
 
 
+def test_adversarial_eval_uses_eval_mode(imsize, device, physics, dataset):
+    r"""AdversarialTrainer must compute eval losses/metrics on eval-mode output."""
+
+    class CountingModel(dinv.models.Reconstructor):
+        def __init__(self):
+            super().__init__()
+            self.train_count = 0
+            self.eval_count = 0
+            self.param = torch.nn.Parameter(torch.ones(1, device=device))
+
+        def forward(self, y, physics, **kwargs):
+            if self.training:
+                self.train_count += 1
+            else:
+                self.eval_count += 1
+            return physics.A_adjoint(y) * self.param
+
+    model = CountingModel()
+    D = dinv.models.PatchGANDiscriminator(
+        n_layers=1, ndf=8, input_nc=imsize[0], batch_norm=False
+    ).to(device)
+    optimizer = dinv.training.adversarial.AdversarialOptimizer(
+        torch.optim.Adam(model.parameters(), lr=1e-4),
+        torch.optim.Adam(D.parameters(), lr=1e-4),
+    )
+    train_dataloader = DataLoader(dataset[0], batch_size=2)
+    eval_dataloader = DataLoader(dataset[1], batch_size=2)
+
+    trainer = dinv.training.AdversarialTrainer(
+        model=model,
+        D=D,
+        physics=physics,
+        train_dataloader=train_dataloader,
+        eval_dataloader=eval_dataloader,
+        epochs=1,
+        losses=dinv.loss.SupLoss(),
+        losses_d=adversarial.SupAdversarialDiscriminatorLoss(device=device),
+        optimizer=optimizer,
+        verbose=False,
+        show_progress_bar=False,
+        save_path=None,
+        device=device,
+        compute_eval_losses=True,
+    )
+    trainer.train()
+
+    # eval forward (loss and metrics share it) runs in eval mode:
+    # no train-mode calls on eval data, one eval-mode call per eval batch
+    assert model.train_count == len(train_dataloader)
+    assert model.eval_count == len(eval_dataloader)
+
+
 @pytest.mark.parametrize("test_shape", [(3, 64, 64), (3, 64, 64, 64)])
 def test_adversarial_nets(test_shape):
     # We simply test if all nets function on the forward pass and produce correct shapes

@@ -154,6 +154,10 @@ class Trainer:
     :param bool compute_eval_losses: If ``True``, the losses are computed during evaluation. Default is ``False``. This is useful
         when using self-supervised losses for evaluation and early-stopping or to make sure that the model is performing
         similarly on losses on the train and eval sets.
+        During evaluation the model runs in eval mode (without gradient), unless a loss sets
+        :attr:`requires_train_mode <deepinv.loss.Loss.requires_train_mode>` to ``True`` (as done by self-supervised
+        losses such as :class:`SplittingLoss <deepinv.loss.SplittingLoss>` or :class:`R2RLoss <deepinv.loss.R2RLoss>`,
+        whose adapted model only produces the required stochastic behaviour in train mode).
     :param None, int early_stop: If not ``None``, the training stops when the first evaluation metric is not improving
         after `early_stop` passes over the eval dataset. Default is ``None`` (no early stopping).
         The user can modify the strategy for saving the best model by overriding the :func:`deepinv.Trainer.stop_criterion` method.
@@ -466,6 +470,11 @@ class Trainer:
 
         if not isinstance(self.losses, (list, tuple)):
             self.losses = [self.losses]
+
+        # True if any loss requires train mode on the eval set (Loss.requires_train_mode)
+        self._losses_require_train_mode = any(
+            getattr(l, "requires_train_mode", False) for l in self.losses
+        )
 
         for l in self.losses:
             self.model = l.adapt_model(self.model)
@@ -842,7 +851,7 @@ class Trainer:
 
         return x, y, physics
 
-    def model_inference(self, y, physics, x=None, train=True, **kwargs):
+    def model_inference(self, y, physics, x=None, train=True, no_grad=None, **kwargs):
         r"""
         Perform the model inference.
 
@@ -851,6 +860,9 @@ class Trainer:
         :param torch.Tensor y: Measurement.
         :param deepinv.physics.Physics physics: Current physics operator.
         :param torch.Tensor x: Optional ground truth, used for computing convergence metrics.
+        :param bool train: If ``True``, run the model in train mode, otherwise in eval mode.
+        :param bool no_grad: If ``True``, run the forward pass under ``torch.no_grad()``.
+            If ``None`` (default), defaults to ``not train``.
         :returns: The network reconstruction.
         """
 
@@ -858,15 +870,20 @@ class Trainer:
         if self._model_accepts_update_parameters:
             kwargs["update_parameters"] = True
 
+        # record the mode actually used, so compute_metrics knows how x_net was produced
+        self._last_inference_train_mode = train
+
+        if no_grad is None:
+            no_grad = not train
+
         if train:
             self.model.train()
-            with self.get_autocast_context():
-                x_net = self.model(y, physics, **kwargs)
-            return x_net
         else:
             self.model.eval()
+
+        if no_grad:
             with torch.no_grad():
-                if self.plot_convergence_metrics:
+                if not train and self.plot_convergence_metrics:
                     x_net, self.conv_metrics = self.model(
                         y,
                         physics,
@@ -876,8 +893,11 @@ class Trainer:
                     )
                 else:
                     x_net = self.model(y, physics, **kwargs)
+        else:
+            with self.get_autocast_context():
+                x_net = self.model(y, physics, **kwargs)
 
-            return x_net
+        return x_net
 
     def compute_loss(
         self, physics, x, y, train: bool = True, epoch: int = None, step: bool = False
@@ -903,8 +923,11 @@ class Trainer:
             self.optimizer.zero_grad(set_to_none=True)
 
         if train or self.compute_eval_losses:
-            # Evaluate reconstruction network
-            x_net = self.model_inference(y=y, physics=physics, x=x, train=True)
+            # Eval forwards run in eval mode unless a loss sets requires_train_mode
+            inference_train_mode = train or self._losses_require_train_mode
+            x_net = self.model_inference(
+                y=y, physics=physics, x=x, train=inference_train_mode, no_grad=not train
+            )
 
             # Compute the losses
             loss_total = 0
@@ -954,7 +977,7 @@ class Trainer:
             )
             if not defer_clip:
                 norm = self.check_clip_grad()
-                if norm is not None:
+                if norm is not None and self.check_grad:
                     logs["gradient_norm"] = self.check_grad_val.avg
 
             if step:
@@ -981,10 +1004,12 @@ class Trainer:
         :returns: The reconstructed signal during eval (if `x_net=None`) and the logs with the metrics
         """
 
+        # Re-run in eval mode only if x_net is missing or was computed in train mode
+        x_net_in_train_mode = getattr(self, "_last_inference_train_mode", True)
         if len(self.metrics) > 0 and (
-            not (train and self.compute_train_metrics) or x_net is None
+            x_net is None
+            or (x_net_in_train_mode and not (train and self.compute_train_metrics))
         ):
-            # re-evaluate the model in eval mode if needed
             x_net = self.model_inference(y=y, physics=physics, x=x, train=False)
 
         # Compute the metrics over the batch
@@ -1141,7 +1166,7 @@ class Trainer:
             if self.scaler.is_enabled():
                 # Gradients from all datasets have now been accumulated
                 norm = self.check_clip_grad()
-                if norm is not None:
+                if norm is not None and self.check_grad:
                     logs["gradient_norm"] = self.check_grad_val.avg
             self.scaler.step(self.optimizer)  # Optimizer step
             self.scaler.update()

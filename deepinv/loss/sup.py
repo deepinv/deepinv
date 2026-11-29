@@ -84,6 +84,8 @@ class ReducedResolutionLoss(SupLoss):
     :param Physics physics: optional physics to perform reduced resolution measurement. If not specified, take the physics from the forward pass.
     """
 
+    requires_train_mode = True
+
     def __init__(
         self, metric: Metric | torch.nn.Module | None = None, physics: Physics = None
     ):
