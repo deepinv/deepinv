@@ -21,7 +21,7 @@ class SPECT(LinearPhysics):
     Single photon emission computed tomography (SPECT) physics model.
 
     Rotation-based projector with depth-dependent collimator-detector response and
-    attenuation correction, following :footcite:t:`<INSERTBIBTEXKEY>`.
+    attenuation correction.
 
     .. math::
         v(i,k,l) = \sum_j p_{j,l} \circledast \left[ \bar\mu(i,j,k;l)\, \tilde x(i,j,k;l) \right]
@@ -96,6 +96,10 @@ class SPECT(LinearPhysics):
             raise ValueError(f"img_size must be (n_x, n_y, n_z), got {img_size}.")
         if n_view < 1:
             raise ValueError(f"n_view must be at least 1, got {n_view}.")
+        if view_chunk is not None and view_chunk < 1:
+            raise ValueError(
+                f"view_chunk must be a positive integer or None, got {view_chunk}."
+            )
 
         if isinstance(voxel_size, (int, float)):
             voxel_size = (voxel_size,) * 3
@@ -152,6 +156,11 @@ class SPECT(LinearPhysics):
         """
         if x.shape[1] != 1:
             raise ValueError(f"Input volume must have 1 channel, got {x.shape[1]}.")
+        if tuple(x.shape[-3:]) != self.img_size:
+            raise ValueError(
+                f"Input volume must have spatial shape {self.img_size}, "
+                f"got {tuple(x.shape[-3:])}."
+            )
         self.update_parameters(attenuation=attenuation)
 
         n_x, _, n_z = self.img_size
@@ -174,6 +183,12 @@ class SPECT(LinearPhysics):
         if y.shape[1] != 1:
             raise ValueError(
                 f"Input measurements must have 1 channel, got {y.shape[1]}"
+            )
+        if tuple(y.shape[-3:]) != (self.n_view, self.img_size[0], self.img_size[2]):
+            raise ValueError(
+                f"Input measurements must have spatial shape "
+                f"{(self.n_view, self.img_size[0], self.img_size[2])}, "
+                f"got {tuple(y.shape[-3:])}."
             )
         self.update_parameters(attenuation=attenuation)
 
@@ -230,8 +245,9 @@ class SPECT(LinearPhysics):
 
         planes = vol.permute(0, 1, 3, 2, 4).reshape(-1, 1, n_x, n_z)
         kernel = (
-            self.psf[views]
-            .to(vol.dtype)
+            self.psf.to(vol.dtype)
+            .unsqueeze(0)
+            .expand(n_view, -1, -1, -1)
             .reshape(n_view * n_y, 1, p_x, p_z)
             .repeat(batch_size, 1, 1, 1)
         )
@@ -246,8 +262,9 @@ class SPECT(LinearPhysics):
 
         planes = vol.permute(0, 1, 3, 2, 4).reshape(-1, 1, n_x, n_z)
         kernel = (
-            self.psf[views]
-            .to(vol.dtype)
+            self.psf.to(vol.dtype)
+            .unsqueeze(0)
+            .expand(n_view, -1, -1, -1)
             .reshape(n_view * n_y, 1, p_x, p_z)
             .repeat(batch_size, 1, 1, 1)
         )
@@ -328,7 +345,8 @@ class SPECT(LinearPhysics):
         r"""
         Depth-dependent Gaussian collimator response, one kernel per depth plane.
 
-        :return: ``(n_view, n_y, p_x, p_z)``, each kernel normalised to unit sum.
+        :return: ``(n_y, p_x, p_z)``, one kernel per depth plane, normalised to unit sum.
+            The kernels are view-independent and expanded per view chunk in :meth:`_blur`.
         """
 
         n_y = self.img_size[1]
@@ -352,4 +370,4 @@ class SPECT(LinearPhysics):
         psf = gaussian_blur(
             psf_size=(p_x, p_z), sigma=sigma, dtype=dtype
         )  # (n_y, 1, p_x, p_z)
-        return psf.squeeze(1).expand(self.n_view, -1, -1, -1).contiguous()
+        return psf.squeeze(1)
