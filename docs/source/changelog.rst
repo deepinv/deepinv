@@ -41,6 +41,7 @@ Fixed
 - Fix the pinhole of :class:`deepinv.physics.generator.ConfocalBlurGenerator3D`, now sampled on the pixel grid with the right radius (:gh:`1501` by `Florian Sarron`_)
 - Fix the differentiability of :class:`deepinv.physics.generator.DiffractionBlurGenerator3D` and :class:`deepinv.physics.generator.ConfocalBlurGenerator3D` (:gh:`1501` by `Florian Sarron`_)
 - Compute per-sample statistics in :class:`deepinv.loss.metric.Metric` when ``norm_inputs="standardize"``, instead of statistics over the whole batch (:gh:`1317` by `digvijaysing`_)
+- Fix docstrings of :class:`deepinv.optim.PDCP` (calling with ``K=physics.A`` requires an identity physics; the step condition is not checked), :func:`deepinv.optim.linear.conjugate_gradient` (``tol`` is relative) and :meth:`deepinv.physics.LinearPhysics.compute_sqnorm`; the ``rng`` argument of :meth:`deepinv.physics.LinearPhysics.compute_sqnorm` is now passed to :func:`deepinv.physics.functional.power_method` (:gh:`1449` by `Mohammad Sadegh Salehi`_)
 
 
 
@@ -106,7 +107,6 @@ Fixed
 - Fix the ``mask_first=False`` pretrained :class:`deepinv.models.KernelIdentificationNetwork` (:gh:`1347` by `Julian Tachella`_)
 - Raise informative error when filter is not set in :class:`deepinv.physics.Blur` and :class:`deepinv.physics.BlurFFT` (:gh:`1337` by `Romain Vo`_)
 - Plotting functions no longer modify the matplotlib configuration (:gh:`1429` by `Kushagra Shukla`_)
-- Fix docstrings of :class:`deepinv.optim.PDCP` (calling with ``K=physics.A`` requires an identity physics; the step condition is not checked), :func:`deepinv.optim.linear.conjugate_gradient` (``tol`` is relative) and :meth:`deepinv.physics.LinearPhysics.compute_sqnorm`; the ``rng`` argument of :meth:`deepinv.physics.LinearPhysics.compute_sqnorm` is now passed to :func:`deepinv.physics.functional.power_method` (:gh:`1449` by `Mohammad Sadegh Salehi`_)
 
 
 
