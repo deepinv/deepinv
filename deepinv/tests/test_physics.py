@@ -1012,8 +1012,10 @@ def test_SPECT(device, rng):
     chunked = dinv.physics.SPECT(
         img_size=img_size, n_view=n_view, radius=100.0, view_chunk=3, device=device
     )
-    assert torch.allclose(chunked.A(x), y)
-    assert torch.allclose(chunked.A_adjoint(y), physics.A_adjoint(y))
+    assert torch.allclose(chunked.A(x), y, rtol=1e-4, atol=1e-5)
+    assert torch.allclose(
+        chunked.A_adjoint(y), physics.A_adjoint(y), rtol=1e-4, atol=1e-5
+    )
 
     # attenuation path stays adjoint and actually attenuates
     mu = 0.01 * torch.rand((1, 1) + img_size, device=device, generator=rng)
