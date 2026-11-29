@@ -27,6 +27,7 @@ Changed
 - Deprecate the ``model`` argument of :class:`deepinv.sampling.DiffPIR`, replaced by ``denoiser``, and passing ``seed`` as the third positional argument of the ``forward`` of :class:`deepinv.sampling.DDRM` and :class:`deepinv.sampling.DiffPIR`, use ``seed=`` instead (:gh:`1479` by `Samuel Hurault`_)
 - Test-time padding of :class:`deepinv.models.Restormer` and :class:`deepinv.models.PromptIR` now use reflection, :func:`deepinv.models.utils.test_pad` now accepts a ``padding_mode`` argument (:gh:`1481` by `Vicky De Ridder`_)
 - Update Python version to 3.11 (:gh:`1187` by `Andrew Wang`_)
+- Clarify :class:`deepinv.models.DRUNet` pretrained docs: ``pretrained='download'`` loads DeepInverse fine-tuned checkpoints, while original DPIR weights must be passed as a local file path (no special string) (:gh:`899` by `Syed Hasnain`_)
 
 Fixed
 ^^^^^
@@ -810,3 +811,4 @@ Changed
 .. _Smriti Pradhan: https://github.com/pradhansmriti
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
+.. _Syed Hasnain: https://github.com/hasnaaain
