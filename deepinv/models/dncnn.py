@@ -19,7 +19,7 @@ class DnCNN(Denoiser):
 
     The architecture was introduced by :footcite:t:`zhang2017beyond` and is composed of a series of
     convolutional layers with ReLU activation functions. The number of layers can be specified by the user. Unlike the
-    original paper, this implementation does not include batch normalization layers.
+    original paper, this implementation does not include batch normalization layers as default.
 
     The network can be initialized with pretrained weights, which can be downloaded from an online repository. The
     pretrained weights are trained with the default parameters of the network, i.e. 20 layers, 64 channels and biases.
@@ -29,8 +29,6 @@ class DnCNN(Denoiser):
     :param int depth: number of convolutional layers
     :param bool bias: use bias in the convolutional layers
     :param int nf: number of channels per convolutional layer
-    :param str norm: Normalization applied after each intermediate convolutional layer. Use ``"batch_norm"`` for batch normalization, ``"instance_norm"`` for
-    instance normalization, or ``None`` for no normalization. Default: ``None``.
     :param str, None pretrained: use a pretrained network. If ``pretrained=None``, the weights will be initialized at random
         using Pytorch's default initialization. If ``pretrained='download'``, the weights will be downloaded from an
         online repository (only available for architecture with depth 20, 64 channels and biases).
@@ -41,6 +39,8 @@ class DnCNN(Denoiser):
     :param bool pretrained_2d_isotropic: when loading 2D pretrained weights into a 3D network, whether to initialize the 3D kernels isotropically. By default the weights are loaded axially, i.e., by initializing the central slice of the 3D kernels with the 2D weights.
     :param torch.device, str device: Device to put the model on.
     :param str, int dim: Whether to build 2D or 3D network (if str, can be "2", "2d", "3D", etc.)
+    :param str, None norm: Normalization applied after each intermediate convolutional layer. Use ``"batch_norm"`` for batch normalization, ``"instance_norm"`` for
+        instance normalization, or ``None`` for no normalization. Default: ``None``.
     """
 
     def __init__(
