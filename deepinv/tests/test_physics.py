@@ -43,6 +43,7 @@ OPERATORS = [
     "pet_2d_tof",
     "pet_3d",
     "pet_3d_tof",
+    "spect",
     "deblur_replicate",
     "deblur_constant",
     "composition",
@@ -416,6 +417,20 @@ def find_operator(name, device, imsize=None, get_physics_param=False):
         p.noise_model = dinv.physics.ZeroNoise()
         p.normalize = False  # stop auto-normalize to compute gradients wrt to attn
         params = ["attenuation", "background"]
+    elif name == "spect":
+        img_size = (1, 16, 16, 4) if imsize is None else imsize  # C, n_x, n_y, n_z
+        attenuation = torch.full(img_size, 0.01, device=device)
+        p = dinv.physics.SPECT(
+            img_size=img_size[1:],
+            n_view=4,
+            radius=100.0,
+            attenuation=attenuation,
+            device=device,
+        )
+        p.noise_model = (
+            dinv.physics.ZeroNoise()
+        )  # shared tests feed randn (negative) inputs
+        params = ["attenuation"]
     elif name == "2DParallelBeamCT":
         img_size = (1, 16, 16) if imsize is None else imsize  # C,H,W
         p = dinv.physics.Tomography(
@@ -981,6 +996,40 @@ def test_stacking(device):
     assert len(y) == 4
 
 
+def test_SPECT(device, rng):
+    img_size, n_view = (16, 16, 4), 8
+    physics = dinv.physics.SPECT(
+        img_size=img_size, n_view=n_view, radius=100.0, device=device
+    )
+    x = torch.randn((2, 1) + img_size, device=device, generator=rng)
+
+    y = physics.A(x)
+    assert y.shape == (2, 1, n_view, img_size[0], img_size[2])
+    assert physics.A_adjoint(y).shape == x.shape
+    assert physics.adjointness_test(x) < 1e-3
+
+    # view chunking gives identical results
+    chunked = dinv.physics.SPECT(
+        img_size=img_size, n_view=n_view, radius=100.0, view_chunk=3, device=device
+    )
+    assert torch.allclose(chunked.A(x), y)
+    assert torch.allclose(chunked.A_adjoint(y), physics.A_adjoint(y))
+
+    # attenuation path stays adjoint and actually attenuates
+    mu = 0.01 * torch.rand((1, 1) + img_size, device=device, generator=rng)
+    att = dinv.physics.SPECT(
+        img_size=img_size, n_view=n_view, radius=100.0, attenuation=mu, device=device
+    )
+    assert att.adjointness_test(x) < 1e-3
+    assert not torch.allclose(att.A(x), y)
+
+    # input validation
+    with pytest.raises(ValueError):
+        dinv.physics.SPECT(img_size=img_size, n_view=n_view, view_chunk=-1)
+    with pytest.raises(ValueError):
+        physics.A(torch.randn((1, 1, *img_size[:2], img_size[2] + 1), device=device))
+
+
 @pytest.mark.parametrize("name", OPERATORS)
 def test_operators_adjointness(name, device, rng):
     r"""
@@ -1107,6 +1156,7 @@ def test_operator_multiscale_wrapper(name, device, rng):
         "dynamicmri",  # shape handling
         "dynamicmulticoilmri",  # shape handling
         "complex_compressed_sensing",  # data type (complex)
+        "spect",  # 3D volume with square-grid constraint, not rescalable
     ]
 
     if any(exc in name.lower() for exc in list_exceptions):
@@ -1180,6 +1230,9 @@ def test_operators_norm(name, verbose, device, rng):
     :return: asserts norm is in (.8,1.2)
     """
     if name == "radio_weighted":  # weighted nufft norm is not tested
+        return
+
+    if name == "spect":  # sums over depth, operator norm is not normalized to 1
         return
 
     if name == "singlepixel" or name == "CS":
@@ -2957,6 +3010,7 @@ MULTISCALE_EXCLUSION = [
     "3DDynamicMultiCoilMRI",
     "pet_3d",
     "pet_3d_tof",
+    "spect",
     "DynamicMRI",
     "fast_singlepixel",
     "fast_singlepixel_zig_zag",
