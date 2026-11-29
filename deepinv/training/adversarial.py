@@ -212,8 +212,13 @@ class AdversarialTrainer(Trainer):
         if train and step:  # remove gradient
             self.optimizer.G.zero_grad(set_to_none=True)
 
-        # Evaluate reconstruction network
-        x_net = self.model_inference(y=y, physics=physics)
+        # Eval forwards run in eval mode unless a loss sets requires_train_mode
+        x_net = self.model_inference(
+            y=y,
+            physics=physics,
+            train=train or self._losses_require_train_mode,
+            no_grad=not train,
+        )
 
         # Compute reconstructed measurement
         y_hat = physics.A(x_net)
@@ -254,7 +259,7 @@ class AdversarialTrainer(Trainer):
             loss_total.backward(retain_graph=True)  # Backward the total generator loss
 
             norm = self.check_clip_grad()  # Optional gradient clipping
-            if norm is not None:
+            if norm is not None and self.check_grad:
                 logs["gradient_norm"] = self.check_grad_val.avg
 
             if step:
@@ -293,7 +298,7 @@ class AdversarialTrainer(Trainer):
                 loss_total_d.backward()
 
                 norm = self.check_clip_grad_D()
-                if norm is not None:
+                if norm is not None and self.check_grad:
                     logs["gradient_norm_D"] = self.check_grad_val_D.avg
 
                 self.optimizer.D.step()

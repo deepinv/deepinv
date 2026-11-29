@@ -96,6 +96,8 @@ class R2RLoss(Loss):
 
     """
 
+    requires_train_mode = True
+
     def __init__(
         self,
         metric: Metric | torch.nn.Module | None = None,
