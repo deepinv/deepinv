@@ -41,7 +41,7 @@ Mailing list
 Install
 -------
 
-Install the latest stable release of ``deepinv`` with python 3.10 or higher
+Install the latest stable release of ``deepinv`` with python 3.11 or higher
 (see `docs <https://deepinv.org/#install>`_ installing with `uv`, `pixi` and `conda`):
 
 .. code-block:: bash
@@ -85,9 +85,12 @@ Contributing
 
 DeepInverse is a `community-driven project <https://deepinv.org/community.html>`_ and we encourage contributions of all forms.
 We are building a comprehensive library of inverse problems and deep learning,
-and we need your help to get there! 
+and we need your help to get there!
 
 Interested? `Check out how you can contribute <https://deepinv.org/contributing.html>`_!
+
+Check out our `roadmap <https://deepinv.org/roadmap.html>`_ for a list of features we are currently working on and would love to get help with.
+
 
 Citation
 --------
@@ -127,7 +130,7 @@ Star history
    :target: https://github.com/deepinv/deepinv/actions/workflows/docs_cpu.yml
 .. |GPU Docs Status| image:: https://github.com/deepinv/deepinv/actions/workflows/docs_gpu.yml/badge.svg?branch=main&event=push
    :target: https://github.com/deepinv/deepinv/actions/workflows/docs_gpu.yml
-.. |Python Version| image:: https://img.shields.io/badge/python-3.10%2B-blue
+.. |Python Version| image:: https://img.shields.io/badge/python-3.11%2B-blue
    :target: https://www.python.org/downloads/release/python-3100/
 .. |codecov| image:: https://codecov.io/gh/deepinv/deepinv/branch/main/graph/badge.svg?token=77JRvUhQzh
    :target: https://codecov.io/gh/deepinv/deepinv
