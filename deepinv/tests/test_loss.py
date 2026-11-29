@@ -467,6 +467,7 @@ def test_sure_losses(device):
         "weighted-splitting",
         "robust-splitting",
         "n2n",
+        "n2v",
         "splitting_eval_split_input",
         "splitting_eval_split_input_output",
     ],
@@ -481,7 +482,7 @@ def test_sure_losses(device):
 @pytest.mark.parametrize("physics_name", ["Denoising", "Inpainting", "MultiCoilMRI"])
 def test_measplit(device, loss_name, rng, imsize, physics_name):
 
-    if loss_name == "n2n":
+    if loss_name == "n2n" or loss_name == "n2v":
         if physics_name != "Denoising":
             pytest.skip("N2N test only available for Denoising")
 
@@ -580,6 +581,8 @@ def test_measplit(device, loss_name, rng, imsize, physics_name):
             physics_generator=physics_generator,
             noise_model=physics.noise_model,
         )
+    elif loss_name == "n2v":
+        loss = deepinv.loss.Noise2Void()
     else:
         raise ValueError("Loss name invalid.")
 
@@ -589,7 +592,7 @@ def test_measplit(device, loss_name, rng, imsize, physics_name):
     l = loss(x_net=x_net, y=y, physics=physics, model=f)
 
     # Training recon + loss
-    if loss_name in ("n2n", "weighted-splitting", "robust-splitting"):
+    if loss_name in ("n2n", "weighted-splitting", "robust-splitting", "n2v"):
         assert l >= 0
     elif "splitting" in loss_name:
         y1 = x_net
@@ -623,7 +626,7 @@ def test_measplit(device, loss_name, rng, imsize, physics_name):
         elif loss_name == "splitting_eval_split_input_output":
             # Splits output with complement mask
             assert torch.all(y1_eval == 0)
-        elif loss_name in ("weighted-splitting", "n2n", "robust-splitting"):
+        elif loss_name in ("weighted-splitting", "n2n", "n2v", "robust-splitting"):
             pass
         else:
             raise ValueError("Incorrect loss name.")
@@ -835,6 +838,32 @@ def test_stacked_loss(device, imsize):
     loss_value = loss(x=x, y=y, x_net=x_net, physics=physics, model=f)
 
     assert loss_value > 0
+
+
+@pytest.mark.parametrize("shape", [(2, 3, 8, 9), (2, 3, 5, 6, 7)])
+@pytest.mark.parametrize("weight", [1.0, 0.5])
+def test_tv_loss(device, shape, weight):
+    loss = dinv.loss.TVLoss(weight=weight)
+    B, spatial = shape[0], shape[2:]
+
+    x = torch.ones(shape, device=device)
+    assert torch.allclose(loss(x), torch.zeros(B, device=device))
+
+    # ramp with slope a_d along each spatial dim has finite differences equal to a_d
+    # everywhere, so the loss is 2 * weight * sum_d a_d**2 regardless of image size
+    slopes = torch.arange(1, len(spatial) + 1, dtype=torch.float32)
+    x = torch.zeros(shape, device=device)
+    for i, (n, a) in enumerate(zip(spatial, slopes, strict=True)):
+        view = [1] * len(shape)
+        view[i + 2] = n
+        x = x + a * torch.arange(n, device=device).reshape(view)
+    scale = torch.arange(1, B + 1, device=device).reshape(-1, *[1] * (len(shape) - 1))
+    x = x * scale
+
+    expected = 2 * weight * (slopes**2).sum() * torch.arange(1, B + 1) ** 2
+    out = loss(x)
+    assert out.shape == (B,)
+    assert torch.allclose(out, expected.to(device))
 
 
 @pytest.mark.parametrize(
