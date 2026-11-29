@@ -158,6 +158,8 @@ class Trainer:
         :attr:`requires_train_mode <deepinv.loss.Loss.requires_train_mode>` to ``True`` (as done by self-supervised
         losses such as :class:`SplittingLoss <deepinv.loss.SplittingLoss>` or :class:`R2RLoss <deepinv.loss.R2RLoss>`,
         whose adapted model only produces the required stochastic behaviour in train mode).
+        A single forward pass is shared by all losses: if any loss requires train mode, all losses are computed
+        on the train-mode output. Metrics are always computed with the model in eval mode.
     :param None, int early_stop: If not ``None``, the training stops when the first evaluation metric is not improving
         after `early_stop` passes over the eval dataset. Default is ``None`` (no early stopping).
         The user can modify the strategy for saving the best model by overriding the :func:`deepinv.Trainer.stop_criterion` method.

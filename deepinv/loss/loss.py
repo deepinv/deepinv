@@ -31,6 +31,9 @@ class Loss(torch.nn.Module):
         :class:`R2RLoss`). Custom self-supervised losses with the same requirement should set
         ``requires_train_mode = True``. Supervised losses should leave the default ``False``
         so that evaluation losses are computed with the model in eval mode.
+
+        When several losses are used, the trainer shares a single forward pass between them: if
+        any loss requires train mode, all losses are computed on the train-mode output.
     """
 
     requires_train_mode: bool = False
