@@ -1772,6 +1772,13 @@ def test_mace(device):
     # 0.5 * ||x - y||^2 + lamb * 0.5 * ||x||^2 + lamb * 0.5 * ||x||^2
     assert torch.allclose(x_hat, y / (1 + 2 * lamb), atol=1e-4)
 
+    # The variables of the agents are stored in the iterate and not in the model:
+    # a second call gives the same result, and the batch size can change.
+    assert torch.allclose(model(y, physics), x_hat)
+    y_new = physics(torch.ones((3, 1, 8, 8), device=device))
+    assert torch.allclose(model(y_new, physics), y_new / (1 + 2 * lamb), atol=1e-4)
+    assert len(model.state_dict()) == 0
+
 
 def test_mace_pnp(device):
     # MACE with a data-fidelity agent, a denoiser (non-explicit prior) and a TV prior.

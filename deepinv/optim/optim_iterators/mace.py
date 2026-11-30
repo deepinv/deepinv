@@ -1,7 +1,13 @@
 # -*- coding: utf-8 -*-
+from __future__ import annotations
+from typing import TYPE_CHECKING
 import torch
 from .optim_iterator import OptimIterator
 import warnings
+
+if TYPE_CHECKING:
+    from deepinv.optim import DataFidelity, Prior
+    from deepinv.physics import Physics
 
 
 class MACEIteration(OptimIterator):
@@ -24,18 +30,18 @@ class MACEIteration(OptimIterator):
     - ``g_param``: Parameter for prior agents, e.g., noise level for PnP (any type, or list).
 
     The agents themselves (data fidelity and prior objects) are configured at initialization.
+
+    The variables :math:`v_i` of the agents are stored in the iterate, which has the form
+    ``X = {"est": (x, v_1, ..., v_N), "cost": F}`` where ``x`` is the consensus solution.
+    If they are not provided (e.g. at the first iteration), they are all initialized with ``x``.
     """
 
     def __init__(self, data_fidelity_list, prior_list, **kwargs):
         super().__init__(F_fn=None, has_cost=False)
-        self.v_list = None
-        self.mu = None
 
         self.agents_ops = []
         self.agents_gammas_keys = []
         self.agents_sigmas_keys = []
-        self._y_ref = None
-        self._physics_ref = None
 
         self._configure_agents(data_fidelity_list, prior_list)
         self.num_agents = len(self.agents_ops)
@@ -118,44 +124,59 @@ class MACEIteration(OptimIterator):
         sigma = cur_params.get(sigma_key, None) if sigma_key else None
         return gamma, sigma
 
-    def _F_operator(self, v_list_k, cur_params):
+    def _F_operator(self, v_list_k, cur_params, y, physics):
         """Applies all agent proximal operators to their respective v_i."""
         F_v_k = []
         for i, (agent_type, agent_obj) in enumerate(self.agents_ops):
             gamma, sigma = self._get_agent_params(i, cur_params)
             if agent_type == "data_fidelity":
-                F_v_k.append(
-                    agent_obj.prox(
-                        v_list_k[i], self._y_ref, self._physics_ref, gamma=gamma
-                    )
-                )
+                F_v_k.append(agent_obj.prox(v_list_k[i], y, physics, gamma=gamma))
             else:  # prior
                 F_v_k.append(agent_obj.prox(v_list_k[i], sigma, gamma=gamma))
         return F_v_k
 
-    def _G_operator(self, input_list_k):
+    def _G_operator(self, input_list_k, mu):
         """Computes weighted average and redistributes."""
         avg = torch.zeros_like(input_list_k[0])
         for i in range(self.num_agents):
-            avg += self.mu[i] * input_list_k[i]
+            avg += mu[i] * input_list_k[i]
         return [avg.clone() for _ in range(self.num_agents)]
 
-    def forward(self, X, cur_data_fidelity, cur_prior, cur_params, y, physics):
+    def forward(
+        self,
+        X: dict[str, tuple[torch.Tensor, ...] | torch.Tensor],
+        cur_data_fidelity: DataFidelity,
+        cur_prior: Prior,
+        cur_params: dict,
+        y: torch.Tensor,
+        physics: Physics,
+        *args,
+        **kwargs,
+    ) -> dict[str, tuple[torch.Tensor, ...] | torch.Tensor]:
+        r"""
+        Single iteration of the MACE algorithm.
 
-        self._y_ref = y
-        self._physics_ref = physics
-
+        :param dict X: Dictionary containing the current iterate and the estimated cost.
+        :param deepinv.optim.DataFidelity cur_data_fidelity: Instance of the DataFidelity class defining the current data_fidelity.
+        :param deepinv.optim.Prior cur_prior: Instance of the Prior class defining the current prior.
+        :param dict cur_params: Dictionary containing the current parameters of the algorithm.
+        :param torch.Tensor y: Input data.
+        :param deepinv.physics.Physics physics: Instance of the physics modeling the observation.
+        :return: Dictionary `{"est": (x, v_1, ..., v_N), "cost": F}` containing the updated consensus solution, the updated variables of the agents and the estimated current cost.
+        """
         x_consensus_k = X["est"][0]
 
-        if self.v_list is None:
-            self.v_list = [x_consensus_k.clone() for _ in range(self.num_agents)]
-            mu_param = cur_params.get("mu")
-            if len(mu_param) != self.num_agents:
-                raise ValueError(
-                    f"MACEIteration: Length of 'mu' ({len(mu_param)}) must match number of agents ({self.num_agents})."
-                )
-            else:
-                self.mu = mu_param
+        # The variables of the agents are part of the iterate. If they are not given, start all of them from x.
+        if len(X["est"]) == self.num_agents + 1:
+            v_list = list(X["est"][1:])
+        else:
+            v_list = [x_consensus_k.clone() for _ in range(self.num_agents)]
+
+        mu = cur_params.get("mu")
+        if len(mu) != self.num_agents:
+            raise ValueError(
+                f"MACEIteration: Length of 'mu' ({len(mu)}) must match number of agents ({self.num_agents})."
+            )
 
         rho = cur_params.get("rho", 0.5)
         if not (0.0 < rho <= 1.0):
@@ -166,15 +187,13 @@ class MACEIteration(OptimIterator):
 
         # MACE Algorithm steps:
         # 1. F_v_k = F(v_k)
-        F_v_k = self._F_operator(self.v_list, cur_params)
+        F_v_k = self._F_operator(v_list, cur_params, y, physics)
 
         # 2. TF_v_k = 2F-I
-        TF_v_k = [
-            2 * f_out - v_k_i for f_out, v_k_i in zip(F_v_k, self.v_list, strict=True)
-        ]
+        TF_v_k = [2 * f_out - v_k_i for f_out, v_k_i in zip(F_v_k, v_list, strict=True)]
 
         # 3. G_TF_v_k = 2G-I
-        G_TF_v_k = self._G_operator(TF_v_k)
+        G_TF_v_k = self._G_operator(TF_v_k, mu)
 
         # 4. TFG_v_k =  (2G - I) (2F - I)
         TFG_v_k = [
@@ -183,14 +202,14 @@ class MACEIteration(OptimIterator):
         ]
 
         # 5. Mann iteration for v_list: v_{k+1} = (1 - rho) I + rho * TFG_v_k
-        self.v_list = [
+        v_list = [
             (1 - rho) * v_k_i + rho * tfg_out
-            for v_k_i, tfg_out in zip(self.v_list, TFG_v_k, strict=True)
+            for v_k_i, tfg_out in zip(v_list, TFG_v_k, strict=True)
         ]
 
         x_consensus_next = torch.zeros_like(x_consensus_k)
         for i in range(self.num_agents):
-            x_consensus_next += self.mu[i] * self.v_list[i]
+            x_consensus_next += mu[i] * v_list[i]
 
         cost = (
             self.F_fn(
@@ -201,6 +220,6 @@ class MACEIteration(OptimIterator):
         )
 
         return {
-            "est": (x_consensus_next,),
+            "est": (x_consensus_next, *v_list),
             "cost": cost,
         }
