@@ -1,5 +1,6 @@
 from .base import PhysicsGenerator, GeneratorMixture
 from .blur import (
+    GaussianBlurGenerator,
     MotionBlurGenerator,
     DiffractionBlurGenerator,
     PSFGenerator,
@@ -7,6 +8,7 @@ from .blur import (
     DiffractionBlurGenerator3D,
     ConfocalBlurGenerator3D,
     bump_function,
+    TiledBlurGenerator,
 )
 from .mri import (
     BaseMaskGenerator,
@@ -14,7 +16,9 @@ from .mri import (
     RandomMaskGenerator,
     EquispacedMaskGenerator,
     PolyOrderMaskGenerator,
+    SequentialMaskGenerator,
 )
+from .trajectory import TrajectoryGenerator, BrownianGenerator
 from .noise import SigmaGenerator, GainGenerator
 from .inpainting import (
     BernoulliSplittingMaskGenerator,
@@ -22,5 +26,7 @@ from .inpainting import (
     Artifact2ArtifactSplittingMaskGenerator,
     Phase2PhaseSplittingMaskGenerator,
     MultiplicativeSplittingMaskGenerator,
+    Noise2VoidMaskGenerator,
 )
 from .downsampling import DownsamplingGenerator
+from .zernike import Zernike

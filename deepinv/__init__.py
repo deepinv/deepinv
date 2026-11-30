@@ -1,5 +1,6 @@
 from .__about__ import *
 import torch
+import torchvision as _torchvision  # early loading
 
 __all__ = [
     "__title__",
@@ -25,10 +26,6 @@ __all__ += ["loss"]
 from deepinv import utils
 
 __all__ += ["utils"]
-
-from deepinv import models
-
-__all__ += ["iterative"]
 
 from deepinv import physics
 
@@ -58,8 +55,20 @@ from deepinv import training
 
 __all__ += ["training"]
 
-from deepinv.training import train, test, Trainer
+from deepinv.training import test, Trainer
 
+from deepinv.utils import io as io
 
 # GLOBAL PROPERTY
 dtype = torch.float
+
+import sys
+import warnings
+
+# Check Python version
+if sys.version_info < (3, 11):  # pragma: no cover
+    warnings.warn(
+        "You are using a Python version lower than 3.11. deepinv officially supports Python >= 3.11. "
+        "Running on < 3.11 may work, but it is unsupported, unstable and may lead to unexpected bugs. "
+        "For more information on updating to Python 3.11, see https://www.python.org/downloads"
+    )

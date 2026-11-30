@@ -1,11 +1,11 @@
+from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Optional, Tuple
 import warnings
 
 import torch
 
 from deepinv.physics.generator import PhysicsGenerator
-from deepinv.physics.functional import random_choice
+from deepinv.physics.functional.rand import random_choice
 
 
 def ceildiv(a: float, b: float) -> float:
@@ -19,7 +19,7 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
 
     The type of undersampling is determined by the child class. The mask is repeated across channels and randomly varies across batch dimension.
 
-    :param Tuple img_size: image size, either (H, W) or (C, H, W) or (C, T, H, W), where optional C is channels, and optional T is number of time-steps
+    :param tuple img_size: image size, either (H, W) or (C, H, W) or (C, T, H, W), where optional C is channels, and optional T is number of time-steps
     :param int acceleration: acceleration factor, defaults to 4
     :param float center_fraction: fraction of lines to sample in low frequencies (center of k-space). If 0, there is no fixed low-freq sampling. Defaults to None.
     :param torch.Generator rng: torch random generator. Defaults to None.
@@ -27,9 +27,9 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
 
     def __init__(
         self,
-        img_size: Tuple,
+        img_size: tuple,
         acceleration: int = 4,
-        center_fraction: Optional[float] = None,
+        center_fraction: float | None = None,
         rng: torch.Generator = None,
         device="cpu",
         *args,
@@ -61,7 +61,7 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
         self.calculate_lines(self.W)
 
     def calculate_lines(self, W: int):
-        """Calculate number of lines and centre lines from total width.
+        """Calculate number of lines and center lines from total width.
 
         :param int W: total number of columns (width of mask)
         """
@@ -92,19 +92,19 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
     def get_pdf(self) -> torch.Tensor:
         """Get mask probability density function (PDF).
 
-        :return torch.Tensor: unnormalised 1D vector representing pdf evaluated across mask columns.
+        :return torch.Tensor: unnormalized 1D vector representing pdf evaluated across mask columns.
         """
         pass
 
     def step(
-        self, batch_size=1, seed: int = None, img_size: Optional[Tuple] = None, **kwargs
+        self, batch_size=1, seed: int = None, img_size: tuple | None = None, **kwargs
     ) -> dict:
         r"""
         Create a mask of vertical lines.
 
         :param int batch_size: batch_size.
         :param int seed: optional: the seed for the random number generator, to reseed on-the-fly.
-        :param tuple img_size: optionally reset the 2D image size on-the-fly, must be of form (H, W).
+        :param tuple img_size: if not `None`, generate masks of this 2D image shape and override `img_size` attribute, must be of form `(H, W)`.
 
         :return: dictionary with key **'mask'**: tensor of size (batch_size, C, H, W) or (batch_size, C, T, H, W) with values in {0, 1}.
         :rtype: dict
@@ -131,6 +131,43 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
             mask = mask[0]
 
         return {"mask": mask}
+
+
+class SequentialMaskGenerator(PhysicsGenerator):
+    r"""Let a mask generator generate non-overlapping sequential sampling patterns.
+
+    Given a generator that generates static masks (i.e. without a time dimension), split the samples into
+    `T` time-steps such that the original mask is the temporal union of all resulting time-steps.
+    The resulting mask is "time-resolved" and simulates shot-based acquisition sequences.
+
+    :param BaseMaskGenerator spatial_generator: static Cartesian mask generator.
+    :param int T: number of time-steps to split the mask into.
+    """
+
+    def __init__(self, spatial_generator: BaseMaskGenerator, T: int, **kwargs):
+        super().__init__(**kwargs)
+        self.spatial_generator = spatial_generator
+        self.T = T
+
+    def step(self, batch_size: int = 1, seed: int = None, **kwargs) -> dict:
+        r"""
+        Generate time-resolved sequential mask from the sampling mask.
+
+        The :math:`n` sampled lines are split in sequential order into chunks of :math:`\lceil n/T \rceil` lines
+        i.e. the :math:`k`-th sampled line is assigned to time-step :math:`\lfloor k / \lceil n/T \rceil \rfloor`.
+
+        :param int batch_size: batch size.
+        :param int seed: optional seed for the random number generator.
+        :return: dictionary with key **'mask'** of shape ``(batch_size, C, T, H, W)``.
+        """
+        mask = self.spatial_generator.step(batch_size, seed=seed, **kwargs)["mask"]
+        out = mask.new_zeros(*mask.shape[:2], self.T, *mask.shape[-2:])
+        for b in range(mask.shape[0]):
+            cols = mask[b, 0, 0].nonzero(as_tuple=True)[0]
+            t = torch.arange(len(cols), device=cols.device) // -(-len(cols) // self.T)
+            out[b, :, t, :, cols] = 1
+
+        return {"mask": out}
 
 
 class RandomMaskGenerator(BaseMaskGenerator):
@@ -163,7 +200,7 @@ class RandomMaskGenerator(BaseMaskGenerator):
         """Create one-dimensional uniform probability density function across columns, ignoring any fixed sampling columns.
 
         :param int W: total number of columns (width of mask)
-        :return torch.Tensor: unnormalised 1D vector representing pdf evaluated across mask columns.
+        :return torch.Tensor: unnormalized 1D vector representing pdf evaluated across mask columns.
         """
         return torch.ones(W, device=self.device)
 
@@ -173,7 +210,7 @@ class RandomMaskGenerator(BaseMaskGenerator):
         # lines are never randomly sampled from the already sampled center
         pdf[_W // 2 - self.n_center // 2 : _W // 2 + ceildiv(self.n_center, 2)] = 0
 
-        # normalise distribution
+        # normalize distribution
         pdf = pdf / torch.sum(pdf)
         # select low-frequency lines according to pdf
         if self.n_lines > 0:
@@ -204,13 +241,13 @@ class PolyOrderMaskGenerator(BaseMaskGenerator):
 
     This is achieved by the following:
 
-    1. Create 1D polynomial function :math:`(1 - r)^{p}` where :math:`r` is the distance from the centre and :math:`p` is the polynomial order.
+    1. Create 1D polynomial function :math:`(1 - r)^{p}` where :math:`r` is the distance from the center and :math:`p` is the polynomial order.
     2. Scale so that its mean matches desired acceleration factor
     3. Use the function as a probability density function (pdf) to sample from a Bernoulli.
 
     The mask is repeated across channels and randomly varies across batch dimension.
 
-    Algorithm taken from `Millard and Chiew <https://pmc.ncbi.nlm.nih.gov/articles/PMC7614963/>`_.
+    Algorithm taken from :footcite:t:`millard2023theoretical`.
 
     :Examples:
 
@@ -286,13 +323,13 @@ class GaussianMaskGenerator(RandomMaskGenerator):
 
     Generate a mask of vertical lines for MRI acceleration with fixed sampling in low frequencies (center of k-space) and Gaussian undersampling in the high frequencies.
 
-    The high frequences are selected according to a tail-adjusted Gaussian pdf. This ensures that the expected number of rows selected is equal to (N / acceleration).
+    The high frequencies are selected according to a tail-adjusted Gaussian pdf. This ensures that the expected number of rows selected is equal to (N / acceleration).
 
     Supports k-t sampling, where the Gaussian mask varies randomly across time.
 
     The mask is repeated across channels and randomly varies across batch dimension.
 
-    Algorithm taken from Schlemper et al. `A Deep Cascade of Convolutional Neural Networks for Dynamic MR Image Reconstruction <https://github.com/js3611/Deep-MRI-Reconstruction/blob/master/utils/compressed_sensing.py>`_.
+    Algorithm taken from :footcite:t:`schlemper2017deep`.
 
     For parameter descriptions see :class:`deepinv.physics.generator.mri.BaseMaskGenerator`
 
@@ -317,7 +354,7 @@ class GaussianMaskGenerator(RandomMaskGenerator):
         Add uniform distribution so that the probability of sampling high-frequency lines is non-zero.
 
         :param int W: total number of columns (width of sampling mask)
-        :return torch.Tensor: unnormalised 1D vector representing pdf evaluated across mask columns.
+        :return torch.Tensor: unnormalized 1D vector representing pdf evaluated across mask columns.
         """
         x = torch.arange(W, device=self.device)
         pdf = torch.exp(-(0.5 / (W / 10.0) ** 2) * (x - W / 2) ** 2)

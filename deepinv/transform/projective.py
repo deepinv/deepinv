@@ -1,22 +1,18 @@
-from dataclasses import dataclass
+from __future__ import annotations
 
-from typing import Union, Iterable
+from typing import Iterable
 
+import warnings
 import numpy as np
 import torch
 from PIL import Image
 
 from deepinv.transform.base import Transform, TransformParam
 
-try:
-    from kornia.geometry.transform import warp_perspective
-except ImportError:
 
-    def warp_perspective(*args, **kwargs):
-        raise ImportError("The kornia package is not installed.")
-
-
-def rotation_matrix(tx: float, ty: float, tz: float) -> np.ndarray:
+def rotation_matrix(
+    tx: float, ty: float, tz: float, inverse: bool = False
+) -> np.ndarray:
     """Numpy implementation of ``scipy`` rotation matrix from Euler angles.
 
     Construct 3D extrinsic rotation matrix from x, y and z angles. This is equivalent of using the ``scipy`` function:
@@ -26,9 +22,17 @@ def rotation_matrix(tx: float, ty: float, tz: float) -> np.ndarray:
     :param float tx: x rotation in degrees
     :param float ty: y rotation in degrees
     :param float tz: z rotation in degrees
+    :param bool inverse: if True, return the inverse rotation matrix, defaults to False
     :return np.ndarray: 3D rotation matrix.
+
+    .. note::
+
+        This class requires the ``astra-toolbox`` package to be installed. Install with ``pip install astra-toolbox``.
     """
     tx, ty, tz = np.radians((tx, ty, tz))
+
+    if inverse:
+        tx, ty, tz = -tx, -ty, -tz
 
     # fmt: off
     Rx = np.array([
@@ -50,11 +54,16 @@ def rotation_matrix(tx: float, ty: float, tz: float) -> np.ndarray:
     ])
     # fmt: on
 
-    return Rz @ Ry @ Rx
+    if not inverse:
+        P = Rz @ Ry @ Rx
+    else:
+        P = Rx @ Ry @ Rz
+
+    return P
 
 
 def apply_homography(
-    im: Union[torch.Tensor, Image.Image],
+    im: torch.Tensor | Image.Image,
     theta_x: float = 0.0,
     theta_y: float = 0.0,
     theta_z: float = 0.0,
@@ -64,12 +73,13 @@ def apply_homography(
     y_stretch_factor: float = 1.0,
     x_t: float = 0.0,
     y_t: float = 0.0,
+    inverse: bool = False,
     padding: str = "reflection",
     interpolation: str = "bilinear",
     verbose: bool = False,
     device="cpu",
     **kwargs,
-) -> Union[torch.Tensor, Image.Image]:
+) -> torch.Tensor | Image.Image:
     r"""Perform homography (projective transformation).
 
     Given physical parameters describing camera variation, this function performs the geometric transformation given by the change in parameters.
@@ -78,7 +88,7 @@ def apply_homography(
 
     The input image can be a torch Tensor, in which case ``kornia`` is used to perform the transformation, or a PIL Image where PIL transform is used.
 
-    Following https://arxiv.org/abs/2403.09327, we assume principal point in centre, initial focal length 100, initial skew of 0, initial square pixels.
+    Following :footcite:t:`wang2024perspective`, we assume principal point in center, initial focal length 100, initial skew of 0, initial square pixels.
 
     :param torch.Tensor | Image.Image im: Input if tensor, image of shape (B,C,H,W), otherwise a PIL image.
     :param float theta_x: tilt angle in degrees, defaults to 0.
@@ -95,9 +105,15 @@ def apply_homography(
     :param bool verbose: if True, print homography matrix, defaults to False
     :param str device: torch device, defaults to "cpu"
     :return torch.Tensor | Image.Image: transformed image.
-    """
 
-    assert interpolation in ("bilinear", "bicubic", "nearest")
+
+    """
+    from kornia.geometry.transform import warp_perspective
+
+    if interpolation not in ("bilinear", "bicubic", "nearest"):  # pragma: no cover
+        raise ValueError(
+            f'interpolation must be one of ("bilinear", "bicubic", "nearest"), but got {interpolation}'
+        )
 
     w, h = (im.shape[2], im.shape[3]) if isinstance(im, torch.Tensor) else im.size
     u0, v0 = int(w / 2), int(h / 2)
@@ -119,20 +135,23 @@ def apply_homography(
     ])
     # fmt: on
 
-    R_dash = rotation_matrix(theta_x, theta_y, theta_z)
+    R_dash = rotation_matrix(theta_x, theta_y, theta_z, inverse=inverse)
 
     if isinstance(im, torch.Tensor):
         # note thetas defined in the opposite direction here, but it doesn't matter
         # for random transformations which have symmetric ranges about 0.
-        H_inverse = K @ R_dash @ np.linalg.inv(K_dash)
+        if not inverse:
+            H_inverse = K @ R_dash @ np.linalg.inv(K_dash)
+        else:
+            H_inverse = K_dash @ R_dash @ np.linalg.inv(K)
 
         if verbose:
             with np.printoptions(precision=2, suppress=True):
                 print(H_inverse)
 
         return warp_perspective(
-            im.double(),
-            torch.from_numpy(H_inverse)[None].to(device),
+            im,
+            torch.from_numpy(H_inverse)[None].to(im),
             dsize=im.shape[2:],
             mode=interpolation,
             padding_mode=padding,
@@ -145,7 +164,10 @@ def apply_homography(
         elif interpolation == "nearest":
             pil_interp = Image.Resampling.NEAREST
 
-        H = K_dash @ R_dash @ np.linalg.inv(K)
+        if not inverse:
+            H = K_dash @ R_dash @ np.linalg.inv(K)
+        else:
+            H = K @ R_dash @ np.linalg.inv(K_dash)
 
         return im.transform(
             size=(im.size[0], im.size[1]),
@@ -155,15 +177,13 @@ def apply_homography(
         )
 
 
-@dataclass
 class Homography(Transform):
     """
     Random projective transformations (homographies).
 
-    The homography is parameterised by
+    The homography is parameterized by
     geometric parameters. By fixing these parameters, subgroup transformations are
-    retrieved, see Wang et al. "Perspective-Equivariant Imaging: an Unsupervised
-    Framework for Multispectral Pansharpening" https://arxiv.org/abs/2403.09327
+    retrieved, see :footcite:t:`wang2024perspective`.
 
     For example, setting x_stretch_factor_min = y_stretch_factor_min = zoom_factor_min = 1,
     theta_max = theta_z_max = skew_max = 0 gives a pure translation.
@@ -202,21 +222,32 @@ class Homography(Transform):
     :param torch.Generator rng: random number generator, if None, use torch.Generator(), defaults to None
     """
 
-    n_trans: int = 1
-    theta_max: float = 180.0
-    theta_z_max: float = 180.0
-    zoom_factor_min: float = 0.5
-    shift_max: float = 1.0
-    skew_max: float = 50.0
-    x_stretch_factor_min: float = 0.5
-    y_stretch_factor_min: float = 0.5
-    padding: str = "reflection"
-    interpolation: str = "bilinear"
-    device: str = "cpu"
-    rng: torch.Generator = None
-
-    def __post_init__(self, *args, **kwargs):
-        super().__init__(*args, n_trans=self.n_trans, rng=self.rng, **kwargs)
+    def __init__(
+        self,
+        *args,
+        theta_max: float = 180.0,
+        theta_z_max: float = 180.0,
+        zoom_factor_min: float = 0.5,
+        shift_max: float = 1.0,
+        skew_max: float = 50.0,
+        x_stretch_factor_min: float = 0.5,
+        y_stretch_factor_min: float = 0.5,
+        padding: str = "reflection",
+        interpolation: str = "bilinear",
+        device: str = "cpu",
+        **kwargs,
+    ):
+        super().__init__(*args, **kwargs)
+        self.theta_max = theta_max
+        self.theta_z_max = theta_z_max
+        self.zoom_factor_min = zoom_factor_min
+        self.shift_max = shift_max
+        self.skew_max = skew_max
+        self.x_stretch_factor_min = x_stretch_factor_min
+        self.y_stretch_factor_min = y_stretch_factor_min
+        self.padding = padding
+        self.interpolation = interpolation
+        self.device = device
 
     def rand(self, maxi: float, mini: float = None) -> torch.Tensor:
         if mini is None:
@@ -246,35 +277,23 @@ class Homography(Transform):
     def _transform(
         self,
         x: torch.Tensor,
-        theta_x: Union[torch.Tensor, Iterable, TransformParam] = [],
-        theta_y: Union[torch.Tensor, Iterable, TransformParam] = [],
-        theta_z: Union[torch.Tensor, Iterable, TransformParam] = [],
-        zoom_f: Union[torch.Tensor, Iterable, TransformParam] = [],
-        shift_x: Union[torch.Tensor, Iterable, TransformParam] = [],
-        shift_y: Union[torch.Tensor, Iterable, TransformParam] = [],
-        skew: Union[torch.Tensor, Iterable, TransformParam] = [],
-        stretch_x: Union[torch.Tensor, Iterable, TransformParam] = [],
-        stretch_y: Union[torch.Tensor, Iterable, TransformParam] = [],
+        theta_x: torch.Tensor | Iterable | TransformParam = tuple(),
+        theta_y: torch.Tensor | Iterable | TransformParam = tuple(),
+        theta_z: torch.Tensor | Iterable | TransformParam = tuple(),
+        zoom_f: torch.Tensor | Iterable | TransformParam = tuple(),
+        shift_x: torch.Tensor | Iterable | TransformParam = tuple(),
+        shift_y: torch.Tensor | Iterable | TransformParam = tuple(),
+        skew: torch.Tensor | Iterable | TransformParam = tuple(),
+        stretch_x: torch.Tensor | Iterable | TransformParam = tuple(),
+        stretch_y: torch.Tensor | Iterable | TransformParam = tuple(),
+        inverse: bool = False,
         **params,
     ) -> torch.Tensor:
-        return torch.cat(
-            [
-                apply_homography(
-                    x.double(),
-                    theta_x=tx,
-                    theta_y=ty,
-                    theta_z=tz,
-                    zoom_factor=zf,
-                    x_t=xt,
-                    y_t=yt,
-                    skew=sk,
-                    x_stretch_factor=xsf,
-                    y_stretch_factor=ysf,
-                    padding=self.padding,
-                    interpolation=self.interpolation,
-                    device=self.device,
-                )
-                for tx, ty, tz, zf, xt, yt, sk, xsf, ysf in zip(
+        # fill unspecified params with their identity value to allow passing individual params
+        param_len = max(
+            map(
+                len,
+                (
                     theta_x,
                     theta_y,
                     theta_z,
@@ -284,10 +303,66 @@ class Homography(Transform):
                     skew,
                     stretch_x,
                     stretch_y,
+                ),
+            )
+        )
+
+        def fill(param, identity):
+            return (
+                [float(p) for p in param] if len(param) > 0 else [identity] * param_len
+            )
+
+        return torch.cat(
+            [
+                apply_homography(
+                    x,
+                    theta_x=tx,
+                    theta_y=ty,
+                    theta_z=tz,
+                    zoom_factor=zf,
+                    x_t=xt,
+                    y_t=yt,
+                    skew=sk,
+                    x_stretch_factor=xsf,
+                    y_stretch_factor=ysf,
+                    inverse=inverse,
+                    padding=self.padding,
+                    interpolation=self.interpolation,
+                    device=self.device,
+                )
+                for tx, ty, tz, zf, xt, yt, sk, xsf, ysf in zip(
+                    fill(theta_x, 0.0),
+                    fill(theta_y, 0.0),
+                    fill(theta_z, 0.0),
+                    fill(zoom_f, 1.0),
+                    fill(shift_x, 0.0),
+                    fill(shift_y, 0.0),
+                    fill(skew, 0.0),
+                    fill(stretch_x, 1.0),
+                    fill(stretch_y, 1.0),
+                    strict=True,
                 )
             ],
             dim=0,
         ).float()
+
+    def _get_param_keys(self) -> set:
+        return super()._get_param_keys() - {"inverse"}
+
+    def invert_params(self, params: dict) -> dict:
+        warnings.warn(
+            f"Inverting f{self.__class__.__name__} parameters is not fully supported. Unlike other transforms, passing the inverted parameters to `transform` is (erroneously) not equivalent to passing the initial parameters to `inverse`.",
+            UserWarning,
+            stacklevel=1,
+        )
+        return super().invert_params(params)
+
+    def inverse(
+        self, x: torch.Tensor, batchwise: bool = True, **params
+    ) -> torch.Tensor:
+        if not batchwise:
+            return super().inverse(x, batchwise=False, **params)
+        return self._transform(x, inverse=True, **params)
 
 
 class Affine(Homography):
@@ -295,7 +370,7 @@ class Affine(Homography):
 
     Special case of homography which corresponds to the actions of the affine subgroup
     Aff(3). Affine transformations include translations, rotations, reflections,
-    skews, and stretches. These transformations are parametrised using geometric parameters in the pinhole camera model.
+    skews, and stretches. These transformations are parametrized using geometric parameters in the pinhole camera model.
     See :class:`deepinv.transform.Homography` for more details.
 
     Generates ``n_trans`` random transformations concatenated along the batch dimension.
@@ -334,7 +409,7 @@ class Similarity(Homography):
 
     Special case of homography which corresponds to the actions of the similarity subgroup
     S(2). Similarity transformations include translations, rotations, reflections and
-    uniform scale. These transformations are parametrised using geometric parameters in the pinhole camera model. See :class:`deepinv.transform.Homography` for more details.
+    uniform scale. These transformations are parametrized using geometric parameters in the pinhole camera model. See :class:`deepinv.transform.Homography` for more details.
 
     Generates ``n_trans`` random transformations concatenated along the batch dimension.
 
@@ -369,7 +444,7 @@ class Euclidean(Homography):
     """Random Euclidean image transformations using projective transformation framework.
 
     Special case of homography which corresponds to the actions of the Euclidean subgroup
-    E(2). Euclidean transformations include translations, rotations and reflections. These transformations are parametrised using geometric parameters in the pinhole camera model.
+    E(2). Euclidean transformations include translations, rotations and reflections. These transformations are parametrized using geometric parameters in the pinhole camera model.
     See :class:`deepinv.transform.Homography` for more details.
 
     Generates ``n_trans`` random transformations concatenated along the batch dimension.
@@ -404,8 +479,7 @@ class PanTiltRotate(Homography):
     """Random 3D camera rotation image transformations using projective transformation framework.
 
     Special case of homography which corresponds to the actions of the 3D camera rotation,
-    or "pan+tilt+rotate" subgroup from Wang et al. "Perspective-Equivariant Imaging: an
-    Unsupervised Framework for Multispectral Pansharpening" https://arxiv.org/abs/2403.09327
+    or "pan+tilt+rotate" subgroup from :footcite:t:`wang2024perspective`.
 
     The transformations simulate panning, tilting or rotating the camera, leading to a
     "perspective" effect. The subgroup is isomorphic to SO(3).
@@ -432,6 +506,7 @@ class PanTiltRotate(Homography):
     :param str device: torch device, defaults to "cpu".
     :param n_trans: number of transformed versions generated per input image, defaults to 1.
     :param torch.Generator rng: random number generator, if None, use torch.Generator(), defaults to None
+
     """
 
     def _get_params(self, x: torch.Tensor) -> dict:

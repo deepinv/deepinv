@@ -4,8 +4,7 @@ Self-supervised learning with Equivariant Imaging for MRI.
 
 This example shows you how to train a reconstruction network for an MRI inverse problem on a fully self-supervised way, i.e., using measurement data only.
 
-The equivariant imaging loss is presented in `"Equivariant Imaging: Learning Beyond the Range Space"
-<http://openaccess.thecvf.com/content/ICCV2021/papers/Chen_Equivariant_Imaging_Learning_Beyond_the_Range_Space_ICCV_2021_paper.pdf>`_.
+The equivariant imaging loss is presented in :footcite:t:`chen2021equivariant`.
 
 """
 
@@ -16,7 +15,7 @@ from torchvision import transforms
 
 import deepinv as dinv
 from deepinv.datasets import SimpleFastMRISliceDataset
-from deepinv.utils import get_data_home, load_degradation
+from deepinv.utils import load_degradation
 from deepinv.models.utils import get_weights_url
 from deepinv.models import MoDL
 
@@ -32,7 +31,7 @@ CKPT_DIR = BASE_DIR / "ckpts"
 # Set the global random seed from pytorch to ensure reproducibility of the example.
 torch.manual_seed(0)
 
-device = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
+device = dinv.utils.get_device()
 
 # %%
 # Load base image datasets and degradation operators.
@@ -61,10 +60,10 @@ img_size = 128
 transform = transforms.Compose([transforms.Resize(img_size)])
 
 train_dataset = SimpleFastMRISliceDataset(
-    get_data_home(), transform=transform, train_percent=0.5, train=True, download=True
+    transform=transform, train_percent=0.5, train=True, download=True
 )
 test_dataset = SimpleFastMRISliceDataset(
-    get_data_home(), transform=transform, train_percent=0.5, train=False
+    transform=transform, train_percent=0.5, train=False
 )
 
 # %%
@@ -72,6 +71,10 @@ test_dataset = SimpleFastMRISliceDataset(
 # ----------------------------------------------------------------------------------
 #
 #
+
+# training the model from scratch can take a lot of time, so here we load pre-trained weights
+# if you want to train the model from scratch, set this to True
+train_from_scratch = False
 
 mask = load_degradation("mri_mask_128x128.npy")
 
@@ -81,9 +84,8 @@ physics = dinv.physics.MRI(mask=mask, device=device)
 # Use parallel dataloader if using a GPU to speed up training,
 # otherwise, as all computes are on CPU, use synchronous data loading.
 num_workers = 4 if torch.cuda.is_available() else 0
-n_images_max = (
-    900 if torch.cuda.is_available() else 5
-)  # number of images used for training
+# number of images used for training
+n_images_max = 900 if train_from_scratch else 16
 
 my_dataset_name = "demo_equivariant_imaging"
 measurement_dir = DATA_DIR / "fastmri" / operation
@@ -98,8 +100,12 @@ deepinv_datasets_path = dinv.datasets.generate_dataset(
     dataset_filename=str(my_dataset_name),
 )
 
-train_dataset = dinv.datasets.HDF5Dataset(path=deepinv_datasets_path, train=True)
-test_dataset = dinv.datasets.HDF5Dataset(path=deepinv_datasets_path, train=False)
+train_dataset = dinv.datasets.HDF5Dataset(
+    path=deepinv_datasets_path, train=True, use_dict_output=True
+)
+test_dataset = dinv.datasets.HDF5Dataset(
+    path=deepinv_datasets_path, train=False, use_dict_output=True
+)
 
 # %%
 # Set up the reconstruction network
@@ -107,11 +113,11 @@ test_dataset = dinv.datasets.HDF5Dataset(path=deepinv_datasets_path, train=False
 #
 # As a (static) reconstruction network, we use an unrolled network
 # (half-quadratic splitting) with a trainable denoising prior based on the
-# DnCNN architecture which was proposed in `MoDL <https://ieeexplore.ieee.org/document/8434321>`_.
+# DnCNN architecture which was proposed in MoDL :footcite:t:`aggarwal2018modl`.
 # See :class:`deepinv.models.MoDL` for details.
 #
 
-model = MoDL()
+model = MoDL().to(device)
 
 
 # %%
@@ -119,8 +125,8 @@ model = MoDL()
 # --------------------------------------------
 # We choose a self-supervised training scheme with two losses: the measurement consistency loss (MC)
 # and the equivariant imaging loss (EI).
-# The EI loss requires a group of transformations to be defined. The forward model `should not be equivariant to
-# these transformations <https://www.jmlr.org/papers/v24/22-0315.html>`_.
+# The EI loss requires a group of transformations to be defined. The forward model should not be equivariant to
+# these transformations :footcite:t:`tachella2023sensing`.
 # Here we use the group of 4 rotations of 90 degrees, as the accelerated MRI acquisition is
 # not equivariant to rotations (while it is equivariant to translations).
 #
@@ -131,7 +137,7 @@ model = MoDL()
 #       We use a pretrained model to reduce training time. You can get the same results by training from scratch
 #       for 150 epochs using a larger knee dataset of ~1000 images.
 
-epochs = 1  # choose training epochs
+epochs = 150 if train_from_scratch else 1
 learning_rate = 5e-4
 batch_size = 16 if torch.cuda.is_available() else 1
 
@@ -143,26 +149,32 @@ losses = [dinv.loss.MCLoss(), dinv.loss.EILoss(dinv.transform.Rotate(n_trans=4))
 optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=1e-8)
 scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=int(epochs * 0.8) + 1)
 
-# start with a pretrained model to reduce training time
-file_name = "new_demo_ei_ckp_150_v3.pth"
-url = get_weights_url(model_name="demo", file_name=file_name)
-ckpt = torch.hub.load_state_dict_from_url(
-    url,
-    map_location=lambda storage, loc: storage,
-    file_name=file_name,
-)
-# load a checkpoint to reduce training time
-model.load_state_dict(ckpt["state_dict"])
-optimizer.load_state_dict(ckpt["optimizer"])
+if not train_from_scratch:
+    # start with a pretrained model to reduce training time
+    file_name = "new_demo_ei_ckp_150_v3.pth"
+    url = get_weights_url(model_name="demo", file_name=file_name)
+    ckpt = torch.hub.load_state_dict_from_url(
+        url,
+        map_location=lambda storage, loc: storage,
+        file_name=file_name,
+    )
+    # load a checkpoint to reduce training time
+    model.load_state_dict(ckpt["state_dict"])
+    optimizer.load_state_dict(ckpt["optimizer"])
 
 # %%
 # Train the network
 # --------------------------------------------
+# To simulate a realistic self-supervised learning scenario, we do not use any supervised metrics for training,
+# such as PSNR or SSIM, which require clean ground truth images.
 #
+# .. tip::
+#
+#       We can use the same self-supervised loss for evaluation, as it does not require clean images,
+#       to monitor the training process (e.g. for early stopping). This is done automatically when `metrics=None` and `early_stop>0` in the trainer.
 
 
 verbose = True  # print training information
-wandb_vis = False  # plot curves and images in Weight&Bias
 
 train_dataloader = DataLoader(
     train_dataset, batch_size=batch_size, num_workers=num_workers, shuffle=True
@@ -180,11 +192,15 @@ trainer = dinv.Trainer(
     losses=losses,
     optimizer=optimizer,
     train_dataloader=train_dataloader,
+    eval_dataloader=test_dataloader,
+    compute_eval_losses=True,  # use self-supervised loss for evaluation
+    early_stop_on_losses=True,  # stop using self-supervised eval loss
+    metrics=None,  # no supervised metrics
+    early_stop=2,  # early stop using the self-supervised loss on the test set
     plot_images=True,
     device=device,
     save_path=str(CKPT_DIR / operation),
     verbose=verbose,
-    wandb_vis=wandb_vis,
     show_progress_bar=False,  # disable progress bar for better vis in sphinx gallery.
     ckp_interval=10,
 )
@@ -195,6 +211,13 @@ model = trainer.train()
 # Test the network
 # --------------------------------------------
 #
+# We now assume that we have access to a small test set of ground-truth images to evaluate the performance of the trained network.
+# and we compute the PSNR between the denoised images and the clean ground truth images.
 #
 
-trainer.test(test_dataloader)
+trainer.test(test_dataloader, metrics=dinv.metric.PSNR())
+
+# %%
+# :References:
+#
+# .. footbibliography::

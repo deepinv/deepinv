@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from typing import Union, Iterable, Tuple
+from typing import Iterable
 
 import torch
 from torch import Tensor
 
 from deepinv.transform.base import Transform, TransformParam
-from deepinv.physics.mri import MRIMixin
+from deepinv.utils.mixins import MRIMixin
 from deepinv.physics.noise import GaussianNoise, NoiseModel
 
 
@@ -27,7 +27,7 @@ class RandomNoise(Transform):
         self,
         *args,
         noise_type: str = "gaussian",
-        sigma: Union[int, Tuple[int, int]] = 0.1,
+        sigma: int | tuple[int, int] = 0.1,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -63,7 +63,7 @@ class RandomNoise(Transform):
 
 
 class RandomPhaseError(Transform):
-    """Random phase error transform.
+    r"""Random phase error transform.
 
     This transform is specific to MRI problems, and adds a phase error to k-space using:
 
@@ -76,7 +76,7 @@ class RandomPhaseError(Transform):
     :param int, tuple[int, int] scale: scale parameters :math:`s_e` and :math:`s_o` or range to pick randomly.
     """
 
-    def __init__(self, *args, scale: Union[int, Tuple[int, int]] = 0.2, **kwargs):
+    def __init__(self, *args, scale: int | tuple[int, int] = 0.2, **kwargs):
         super().__init__(*args, **kwargs)
         self.scale = scale
         self.flatten_video_input = False
@@ -101,12 +101,12 @@ class RandomPhaseError(Transform):
     def _transform(
         self,
         y,
-        se: Union[torch.Tensor, Iterable, TransformParam] = [],
-        so: Union[torch.Tensor, Iterable, TransformParam] = [],
+        se: torch.Tensor | Iterable | TransformParam = tuple(),
+        so: torch.Tensor | Iterable | TransformParam = tuple(),
         **kwargs,
     ) -> Tensor:
         out = []
-        for _se, _so in zip(se, so):
+        for _se, _so in zip(se, so, strict=True):
             shift = MRIMixin.to_torch_complex(torch.zeros_like(y))
             shift[..., 0::2] = torch.exp(-1j * _se)  # assume readouts in w
             shift[..., 1::2] = torch.exp(-1j * _so)

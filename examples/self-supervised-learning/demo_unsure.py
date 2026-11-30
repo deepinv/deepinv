@@ -3,8 +3,7 @@ Self-supervised denoising with the UNSURE loss.
 ====================================================================================================
 
 This example shows you how to train a denoiser network in a fully self-supervised way,
-i.e., using noisy images with unknown noise level only via the UNSURE loss, which is introduced in
-https://arxiv.org/abs/2409.01985.
+i.e., using noisy images with unknown noise level only via the UNSURE loss, which is introduced by :footcite:t:`tachella2024unsure`.
 
 The UNSURE optimization problem for Gaussian denoising with unknown noise level is defined as:
 
@@ -18,6 +17,8 @@ where :math:`R` is the trainable network, :math:`y` is the noisy image with :mat
 
 """
 
+# sphinx_gallery_tags = ["Denoising"]
+
 from pathlib import Path
 
 import torch
@@ -25,7 +26,7 @@ from torch.utils.data import DataLoader
 from torchvision import transforms, datasets
 
 import deepinv as dinv
-from deepinv.utils.demo import get_data_home
+from deepinv.utils import get_cache_home
 
 # %%
 # Setup paths for data loading and results.
@@ -35,12 +36,12 @@ from deepinv.utils.demo import get_data_home
 BASE_DIR = Path(".")
 DATA_DIR = BASE_DIR / "measurements"
 CKPT_DIR = BASE_DIR / "ckpts"
-ORIGINAL_DATA_DIR = get_data_home()
+ORIGINAL_DATA_DIR = get_cache_home() / "datasets" / "MNIST"
 
 # Set the global random seed from pytorch to ensure reproducibility of the example.
 torch.manual_seed(0)
 
-device = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
+device = dinv.utils.get_device()
 
 # %%
 # Load base image datasets
@@ -48,7 +49,7 @@ device = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
 # In this example, we use the MNIST dataset as the base image dataset.
 #
 
-operation = "denoising"
+operation = "denoising_unsure"
 train_dataset_name = "MNIST"
 
 transform = transforms.Compose([transforms.ToTensor()])
@@ -76,7 +77,7 @@ true_sigma = 0.1
 # defined physics
 physics = dinv.physics.Denoising(dinv.physics.GaussianNoise(sigma=true_sigma))
 
-# Use parallel dataloader if using a GPU to fasten training,
+# Use parallel dataloader if using a GPU to speed up training,
 # otherwise, as all computes are on CPU, use synchronous data loading.
 num_workers = 4 if torch.cuda.is_available() else 0
 
@@ -97,8 +98,12 @@ deepinv_datasets_path = dinv.datasets.generate_dataset(
     dataset_filename="demo_sure",
 )
 
-train_dataset = dinv.datasets.HDF5Dataset(path=deepinv_datasets_path, train=True)
-test_dataset = dinv.datasets.HDF5Dataset(path=deepinv_datasets_path, train=False)
+train_dataset = dinv.datasets.HDF5Dataset(
+    path=deepinv_datasets_path, train=True, use_dict_output=True
+)
+test_dataset = dinv.datasets.HDF5Dataset(
+    path=deepinv_datasets_path, train=False, use_dict_output=True
+)
 
 # %%
 # Set up the denoiser network
@@ -150,6 +155,14 @@ print(f"INIT. noise level {loss.sigma2.sqrt().item():.3f}")
 # --------------------------------------------
 # We train the network using the :class:`deepinv.Trainer` class.
 #
+# To simulate a realistic self-supervised learning scenario, we do not use any supervised metrics for training,
+# such as PSNR or SSIM, which require clean ground truth images.
+#
+# .. tip::
+#
+#       We can use the same self-supervised loss for evaluation (without updating the noise level, which is equivalent to SURE with the estimated noise level),
+#       as it does not require clean images,
+#       to monitor the training process (e.g. for early stopping). This is done automatically when `metrics=None` and `early_stop>0` in the trainer.
 
 train_dataloader = DataLoader(
     train_dataset, batch_size=batch_size, num_workers=num_workers, shuffle=True
@@ -161,9 +174,14 @@ trainer = dinv.Trainer(
     physics=physics,
     epochs=epochs,
     losses=loss,
+    compute_eval_losses=True,  # use self-supervised loss for evaluation
+    early_stop_on_losses=True,  # stop using self-supervised eval loss
+    metrics=None,  # no supervised metrics
+    early_stop=2,  # early stop using the self-supervised loss on the test set
     optimizer=optimizer,
     device=device,
     train_dataloader=train_dataloader,
+    eval_dataloader=train_dataloader,
     plot_images=False,
     save_path=str(CKPT_DIR / operation),
     verbose=True,  # print training information
@@ -196,4 +214,9 @@ test_dataloader = DataLoader(
 )
 
 trainer.plot_images = True
-trainer.test(test_dataloader=test_dataloader)
+trainer.test(test_dataloader=test_dataloader, metrics=dinv.metric.PSNR())
+
+# %%
+# :References:
+#
+# .. footbibliography::

@@ -1,25 +1,13 @@
-r"""Define the neural network architecture of the Restormer.
-
-Model specialized in restoration tasks including deraining, single-image motion deblurring,
-defocus deblurring and image denoising for high-resolution images. Code adapted from
-https://github.com/swz30/Restormer/blob/main/basicsr/models/archs/restormer_arch.py.
-
-Restormer: Efficient Transformer for High-Resolution Image Restoration
-Authors: Syed Waqas Zamir, Aditya Arora, Salman Khan, Munawar Hayat, Fahad Shahbaz Khan, and Ming-Hsuan Yang
-Paper: https://arxiv.org/abs/2111.09881
-Code: https://github.com/swz30/Restormer
-"""
-
+from __future__ import annotations
 import numbers
 import os
-from typing import List, Optional
+from typing import Sequence
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from einops import rearrange
 
-from .utils import get_weights_url, test_pad
+from .utils import get_weights_url, test_pad, load_state_dict_from_url
 from .base import Denoiser
 
 
@@ -27,8 +15,10 @@ class Restormer(Denoiser):
     r"""
     Restormer denoiser network.
 
-    This network architecture was proposed in the paper:
-    `Restormer: Efficient Transformer for High-Resolution Image Restoration <https://arxiv.org/abs/2111.09881>`_
+    Model introduced by :footcite:t:`zamir2022restormer`, specialized in restoration tasks including deraining, single-image motion deblurring,
+    defocus deblurring and image denoising for high-resolution images.
+
+    Code adapted from https://github.com/swz30/Restormer/blob/main/basicsr/models/archs/restormer_arch.py.
 
     By default, the model is a denoising network with pretrained weights. For other tasks such as deraining, some arguments needs to be adapted.
 
@@ -36,11 +26,11 @@ class Restormer(Denoiser):
     :param int out_channels: number of channels of the output.
     :param int dim: number of channels after the first conv operation (``in_channel``, H, W) -> (``dim``, H, W).
         ``dim`` corresponds to ``C`` in the figure.
-    :param list num_blocks: number of ``TransformerBlock`` for each level of scale in the encoder-decoder stage with a total of 4-level of scales.
+    :param Sequence num_blocks: number of ``TransformerBlock`` for each level of scale in the encoder-decoder stage with a total of 4-level of scales.
         ``num_blocks = [L1, L2, L3, L4]`` with L1 ≤ L2 ≤ L3 ≤ L4.
     :param int num_refinement_blocks: number of ``TransformerBlock`` in the refinement stage after the decoder stage.
         Corresponds to ``Lr`` in the figure.
-    :param list heads: number of heads in ``TransformerBlock`` for each level of scale in the encoder-decoder stage and in the refinement stage.
+    :param Sequence heads: number of heads in ``TransformerBlock`` for each level of scale in the encoder-decoder stage and in the refinement stage.
         At same scale, all `TransformerBlock` have the same number of heads. The number of heads for the refinement block is ``heads[0]``.
     :param float ffn_expansion_factor: corresponds to :math:`\eta` in GDFN.
     :param bool bias: Add bias or not in each of the Attention and Feedforward layers inside of the ``TransformerBlock``.
@@ -56,8 +46,8 @@ class Restormer(Denoiser):
 
     .. note::
         To obtain good performance on a broad range of noise levels, even with limited noise levels during training, it is recommended to remove all additive constants by setting :
-        ``LayerNorm_type='BiasFree'`` and ``bias=False``
-        (`Robust And Interpretable Bling Image Denoising Via Bias-Free Convolutional Neural Networks <https://arxiv.org/abs/1906.05478>`_).
+        ``LayerNorm_type='BiasFree'`` and ``bias=False``, as proposed by :footcite:t:`mohan2020robust`.
+
     """
 
     def __init__(
@@ -65,15 +55,15 @@ class Restormer(Denoiser):
         in_channels: int = 3,
         out_channels: int = 3,
         dim: int = 48,
-        num_blocks: List[int] = [4, 6, 6, 8],
+        num_blocks: Sequence[int] = (4, 6, 6, 8),
         num_refinement_blocks: int = 4,
-        heads: List[int] = [1, 2, 4, 8],
+        heads: Sequence[int] = (1, 2, 4, 8),
         ffn_expansion_factor: float = 2.66,
         bias: bool = False,
         LayerNorm_type: str = "BiasFree",
         dual_pixel_task: bool = False,
-        pretrained: Optional[str] = "denoising",
-        device: Optional[torch.device] = None,
+        pretrained: str | None = "denoising",
+        device: torch.device | None = None,
     ) -> None:
         super(Restormer, self).__init__()
 
@@ -111,9 +101,10 @@ class Restormer(Denoiser):
                     LayerNorm_type,
                     dual_pixel_task,
                 )
-                assert (
-                    in_channels == 3
-                ), f"Real denoising / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                if in_channels != 3:  # pragma: no cover
+                    raise ValueError(
+                        f"Real denoising / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                    )
                 weights_pth_filename = "real_denoising.pth"
             elif "denoising_gray" in pretrained:
                 self.is_standard_denoising_network(
@@ -128,9 +119,10 @@ class Restormer(Denoiser):
                     LayerNorm_type,
                     dual_pixel_task,
                 )
-                assert (
-                    in_channels == 1
-                ), f"Real denoising / EXPECTED in_channels == 1, INSTEAD of {in_channels}"
+                if in_channels != 1:  # pragma: no cover
+                    raise ValueError(
+                        f"Real denoising / EXPECTED in_channels == 1, INSTEAD of {in_channels}"
+                    )
                 weights_pth_filename = "gaussian_gray_denoising_blind.pth"
             elif "denoising_color" in pretrained:
                 self.is_standard_denoising_network(
@@ -145,9 +137,10 @@ class Restormer(Denoiser):
                     LayerNorm_type,
                     dual_pixel_task,
                 )
-                assert (
-                    in_channels == 3
-                ), f"Color denoising / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                if in_channels != 3:  # pragma: no cover
+                    raise ValueError(
+                        f"Color denoising / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                    )
                 weights_pth_filename = "gaussian_color_denoising_blind.pth"
             elif pretrained == "deraining":
                 self.is_standard_deraining_network(
@@ -177,14 +170,16 @@ class Restormer(Denoiser):
                     dual_pixel_task,
                 )
                 if dual_pixel_task:
-                    assert (
-                        in_channels == 6
-                    ), f"Dual defocus deblurring / EXPECTED in_channels == 6, INSTEAD of {in_channels}"
+                    if in_channels != 6:  # pragma: no cover
+                        raise ValueError(
+                            f"Dual defocus deblurring / EXPECTED in_channels == 6, INSTEAD of {in_channels}"
+                        )
                     weights_pth_filename = "dual_pixel_defocus_deblurring.pth"
                 else:
-                    assert (
-                        in_channels == 3
-                    ), f"Single defocus deblurring / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                    if in_channels != 3:  # pragma: no cover
+                        raise ValueError(
+                            f"Single defocus deblurring / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+                        )
                     weights_pth_filename = "single_image_defocus_deblurring.pth"
 
         self.patch_embed = OverlapPatchEmbed(in_channels, dim)
@@ -336,14 +331,14 @@ class Restormer(Denoiser):
             url = get_weights_url(
                 model_name="restormer", file_name=weights_pth_filename
             )
-            ckpt_restormer = torch.hub.load_state_dict_from_url(
+            ckpt_restormer = load_state_dict_from_url(
                 url,
                 map_location=lambda storage, loc: storage,
                 file_name=weights_pth_filename,
             )
             self.load_state_dict(ckpt_restormer["params"], strict=True)
             self.eval()
-        elif pretrained is not None:
+        elif pretrained is not None:  # pragma: no cover
             raise ValueError(f"pretrained value error, {pretrained}")
 
         if device is not None:
@@ -358,9 +353,10 @@ class Restormer(Denoiser):
         :param torch.Tensor x: input image
         """
         # expected : x.shape = (B, C, H, W)
-        assert (
-            x.shape[-2] % 8 == 0 and x.shape[-1] % 8 == 0
-        ), f"Image spatial dim is not divisible by 8. Spatial dim : ({x.shape[-2]},{x.shape[-1]})"
+        if x.shape[-2] % 8 != 0 or x.shape[-1] % 8 != 0:  # pragma: no cover
+            raise ValueError(
+                f"Image spatial dim is not divisible by 8. Spatial dim : ({x.shape[-2]},{x.shape[-1]})"
+            )
 
         inp_enc_level1 = self.patch_embed(x)
         out_enc_level1 = self.encoder_level1(inp_enc_level1)
@@ -404,12 +400,15 @@ class Restormer(Denoiser):
         r"""
         Run the denoiser on noisy image. The noise level is not used in this denoiser.
 
+        In eval mode, the input is padded to a multiple of 8 with reflection padding, as in the official
+        Restormer test scripts (https://github.com/swz30/Restormer), and the output is cropped back to the input size.
+
         :param torch.Tensor x: noisy image
         """
         if self.training:
             out = self.forward_restormer(x)
         else:
-            out = test_pad(self.forward_restormer, x, modulo=8)
+            out = test_pad(self.forward_restormer, x, modulo=8, padding_mode="reflect")
         return out
 
     def is_standard_denoising_network(
@@ -426,21 +425,25 @@ class Restormer(Denoiser):
         dual_pixel_task,
     ):
         """Check if model params are the params used to pre-trained the standard network for denoising."""
-        assert (
-            in_channels == 1 or in_channels == 3
-        ), f"Standard denoising / EXPECTED in_channels == 1 or 3, INSTEAD of {in_channels}"
-        assert (
-            out_channels == in_channels
-        ), f"Standard denoising / EXPECTED out_channels == in_channels, INSTEAD of {out_channels}"
+        if not (in_channels == 1 or in_channels == 3):  # pragma: no cover
+            raise ValueError(
+                f"Standard denoising / EXPECTED in_channels == 1 or 3, INSTEAD of {in_channels}"
+            )
+        if out_channels != in_channels:  # pragma: no cover
+            raise ValueError(
+                f"Standard denoising / EXPECTED out_channels == in_channels, INSTEAD of {out_channels}"
+            )
         self._is_standard_network(
             dim, num_blocks, num_refinement_blocks, heads, ffn_expansion_factor, bias
         )
-        assert (
-            LayerNorm_type == "BiasFree"
-        ), f"Standard denoising / EXPECTED LayerNorm_type == 'BiasFree', INSTEAD of {LayerNorm_type}"
-        assert (
-            dual_pixel_task == False
-        ), f"Standard denoising / EXPECTED dual_pixel_task == False, INSTEAD of {dual_pixel_task}"
+        if LayerNorm_type != "BiasFree":  # pragma: no cover
+            raise ValueError(
+                f"Standard denoising / EXPECTED LayerNorm_type == 'BiasFree', INSTEAD of {LayerNorm_type}"
+            )
+        if dual_pixel_task:  # pragma: no cover
+            raise ValueError(
+                f"Standard denoising / EXPECTED dual_pixel_task == False, INSTEAD of {dual_pixel_task}"
+            )
 
     def is_standard_deraining_network(
         self,
@@ -456,21 +459,25 @@ class Restormer(Denoiser):
         dual_pixel_task,
     ):
         """Check if model params are the params used to pre-trained the standard network for deraining."""
-        assert (
-            in_channels == 3
-        ), f"Standard deraining / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
-        assert (
-            out_channels == 3
-        ), f"Standard deraining / EXPECTED out_channels == 3, INSTEAD of {out_channels}"
+        if in_channels != 3:  # pragma: no cover
+            raise ValueError(
+                f"Standard deraining / EXPECTED in_channels == 3, INSTEAD of {in_channels}"
+            )
+        if out_channels != 3:  # pragma: no cover
+            raise ValueError(
+                f"Standard deraining / EXPECTED out_channels == 3, INSTEAD of {out_channels}"
+            )
         self._is_standard_network(
             dim, num_blocks, num_refinement_blocks, heads, ffn_expansion_factor, bias
         )
-        assert (
-            LayerNorm_type == "WithBias"
-        ), f"Standard deraining / EXPECTED LayerNorm_type == 'WithBias', INSTEAD of {LayerNorm_type}"
-        assert (
-            dual_pixel_task == False
-        ), f"Standard deraining / EXPECTED dual_pixel_task == False, INSTEAD of {dual_pixel_task}"
+        if LayerNorm_type != "WithBias":  # pragma: no cover
+            raise ValueError(
+                f"Standard deraining / EXPECTED LayerNorm_type == 'WithBias', INSTEAD of {LayerNorm_type}"
+            )
+        if dual_pixel_task:  # pragma: no cover
+            raise ValueError(
+                f"Standard deraining / EXPECTED dual_pixel_task == False, INSTEAD of {dual_pixel_task}"
+            )
 
     def is_standard_deblurring_network(
         self,
@@ -486,18 +493,21 @@ class Restormer(Denoiser):
         dual_pixel_task,
     ):
         """Check if model params are the params used to pre-trained the standard network for deblurring."""
-        assert (
-            in_channels == 3 or in_channels == 6
-        ), f"Standard deblurring / EXPECTED in_channels == 3 or 6, INSTEAD of {in_channels}"
-        assert (
-            out_channels == 3
-        ), f"Standard deblurring / EXPECTED out_channels == 3, INSTEAD of {out_channels}"
+        if not (in_channels == 3 or in_channels == 6):  # pragma: no cover
+            raise ValueError(
+                f"Standard deblurring / EXPECTED in_channels == 3 or 6, INSTEAD of {in_channels}"
+            )
+        if out_channels != 3:  # pragma: no cover
+            raise ValueError(
+                f"Standard deblurring / EXPECTED out_channels == 3, INSTEAD of {out_channels}"
+            )
         self._is_standard_network(
             dim, num_blocks, num_refinement_blocks, heads, ffn_expansion_factor, bias
         )
-        assert (
-            LayerNorm_type == "WithBias"
-        ), f"Standard deblurring / EXPECTED LayerNorm_type == 'WithBias', INSTEAD of {LayerNorm_type}"
+        if LayerNorm_type != "WithBias":  # pragma: no cover
+            raise ValueError(
+                f"Standard deblurring / EXPECTED LayerNorm_type == 'WithBias', INSTEAD of {LayerNorm_type}"
+            )
 
     def _is_standard_network(
         self, dim, num_blocks, num_refinement_blocks, heads, ffn_expansion_factor, bias
@@ -506,39 +516,43 @@ class Restormer(Denoiser):
         so when trying to load the pre-trained weights from one of these networks, we check first that our model params
         have these values to avoid mismatch between our model and the weights.
         """
-        assert (
-            dim == 48
-        ), f"Standard restormer architecture / EXPECTED dim == 48, INSTEAD of {dim}"
-        assert num_blocks == [
-            4,
-            6,
-            6,
-            8,
-        ], f"Standard restormer architecture / EXPECTED num_blocks == [4,6,6,8], INSTEAD of {num_blocks}"
-        assert (
-            num_refinement_blocks == 4
-        ), f"Standard restormer architecture / EXPECTED num_refinement_blocks == 4, INSTEAD of {num_refinement_blocks}"
-        assert heads == [
-            1,
-            2,
-            4,
-            8,
-        ], f"Standard restormer architecture / EXPECTED heads == [1,2,4,8], INSTEAD of {heads}"
-        assert (
-            ffn_expansion_factor == 2.66
-        ), f"Standard restormer architecture / EXPECTED ffn_expansion_factor == 2.66, INSTEAD of {ffn_expansion_factor}"
-        assert (
-            bias == False
-        ), f"Standard restormer architecture / EXPECTED bias == False, INSTEAD of {bias}"
+        if dim != 48:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED dim == 48, INSTEAD of {dim}"
+            )
+        if list(num_blocks) != [4, 6, 6, 8]:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED num_blocks == [4,6,6,8], INSTEAD of {num_blocks}"
+            )
+        if num_refinement_blocks != 4:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED num_refinement_blocks == 4, INSTEAD of {num_refinement_blocks}"
+            )
+        if list(heads) != [1, 2, 4, 8]:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED heads == [1,2,4,8], INSTEAD of {heads}"
+            )
+        if ffn_expansion_factor != 2.66:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED ffn_expansion_factor == 2.66, INSTEAD of {ffn_expansion_factor}"
+            )
+        if bias:  # pragma: no cover
+            raise ValueError(
+                f"Standard restormer architecture / EXPECTED bias == False, INSTEAD of {bias}"
+            )
 
 
 ##########################################################################
 ## Layer Norm
 def to_3d(x):
+    from einops import rearrange
+
     return rearrange(x, "b c h w -> b (h w) c")
 
 
 def to_4d(x, h, w):
+    from einops import rearrange
+
     return rearrange(x, "b (h w) c -> b c h w", h=h, w=w)
 
 
@@ -549,7 +563,10 @@ class BiasFree_LayerNorm(nn.Module):
             normalized_shape = (normalized_shape,)
         normalized_shape = torch.Size(normalized_shape)  # type: ignore
 
-        assert len(normalized_shape) == 1
+        if len(normalized_shape) != 1:  # pragma: no cover
+            raise ValueError(
+                f"Expected normalized_shape to have length 1, INSTEAD of {len(normalized_shape)}"
+            )
 
         self.weight = nn.Parameter(torch.ones(normalized_shape))
         self.normalized_shape = normalized_shape
@@ -566,7 +583,10 @@ class WithBias_LayerNorm(nn.Module):
             normalized_shape = (normalized_shape,)
         normalized_shape = torch.Size(normalized_shape)  # type: ignore
 
-        assert len(normalized_shape) == 1
+        if len(normalized_shape) != 1:  # pragma: no cover
+            raise ValueError(
+                f"Expected normalized_shape to have length 1, INSTEAD of {len(normalized_shape)}"
+            )
 
         self.weight = nn.Parameter(torch.ones(normalized_shape))
         self.bias = nn.Parameter(torch.zeros(normalized_shape))
@@ -642,6 +662,8 @@ class Attention(nn.Module):
         self.project_out = nn.Conv2d(dim, dim, kernel_size=1, bias=bias)
 
     def forward(self, x):
+        from einops import rearrange
+
         b, c, h, w = x.shape
 
         qkv = self.qkv_dwconv(self.qkv(x))

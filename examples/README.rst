@@ -11,5 +11,10 @@ All the examples have a download link at the end. You can load the example's not
     pip install git+https://github.com/deepinv/deepinv.git#egg=deepinv
 
 to the top of the notebook
-(e.g., `as in here <https://colab.research.google.com/drive/1ZPKikFM_dov9f-9g2j_S9MIpJSCIk7QF?usp=sharing>`_).
+(e.g., `as in here <https://colab.research.google.com/github/deepinv/deepinv/blob/gh-pages/auto_examples/_notebooks/basics/demo_quickstart.ipynb>`_).
 
+Get started
+~~~~~~~~~~~
+
+Get started with the :ref:`5 minute quickstart tutorial <sphx_glr_auto_examples_basics_demo_quickstart.py>`,
+or `view it in Colab here <https://colab.research.google.com/github/deepinv/deepinv/blob/gh-pages/auto_examples/_notebooks/basics/demo_quickstart.ipynb>`_.

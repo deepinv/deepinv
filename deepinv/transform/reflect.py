@@ -1,8 +1,6 @@
-from typing import Union, Iterable
+from __future__ import annotations
+from typing import Iterable
 import torch
-from torchvision.transforms.functional import rotate
-from torchvision.transforms import InterpolationMode
-import numpy as np
 from deepinv.transform.base import Transform, TransformParam
 import itertools
 
@@ -24,7 +22,7 @@ class Reflect(Transform):
     def __init__(
         self,
         *args,
-        dim: Union[int, list[int]] = [-2, -1],
+        dim: int | list[int] = (-2, -1),
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -53,10 +51,19 @@ class Reflect(Transform):
 
         return {"dims": TransformParam(out, neg=lambda x: x)}
 
+    def invert_params(self, params: dict) -> dict:
+        """Invert the parameters for reflection transformations
+
+        :param dict params: transform parameters as dict
+        :return dict: inverted parameters.
+        """
+        # Reflections are involutions: g^{-1} = g
+        return {**params}
+
     def _transform(
         self,
         x: torch.Tensor,
-        dims: Union[torch.Tensor, Iterable] = [],
+        dims: torch.Tensor | Iterable = tuple(),
         **kwargs,
     ) -> torch.Tensor:
         """Reflect image in axes given in dim.

@@ -1,7 +1,8 @@
 from torch import Tensor
 import torch.nn as nn
-from deepinv.physics import Physics, TimeMixin
+from deepinv.physics import Physics
 from deepinv.models.base import Reconstructor
+from deepinv.utils.mixins import TimeMixin
 
 
 class TimeAgnosticNet(Reconstructor, TimeMixin):
@@ -17,6 +18,7 @@ class TimeAgnosticNet(Reconstructor, TimeMixin):
 
     :Example:
 
+    >>> import torch
     >>> from deepinv.models import UNet, TimeAgnosticNet
     >>> model = UNet(scales=2)
     >>> model = TimeAgnosticNet(model)
@@ -61,6 +63,7 @@ class TimeAveragingNet(
 
     :Example:
 
+    >>> import torch
     >>> from deepinv.models import UNet, TimeAveragingNet
     >>> model = UNet(scales=2)
     >>> model = TimeAveragingNet(model)
@@ -84,8 +87,15 @@ class TimeAveragingNet(
         :param y: measurements
         :parameter physics: forward operator acting on dynamic inputs
         """
+
+        static_physics = (
+            physics.to_static(device=y.device)
+            if hasattr(physics, "to_static")
+            else physics
+        )
+
         return self.backbone_net(
             self.average(y, getattr(physics, "mask", None)),
-            getattr(physics, "to_static", lambda: physics)(),
+            static_physics,
             **kwargs,
         )

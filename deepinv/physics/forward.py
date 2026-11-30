@@ -1,10 +1,19 @@
-from typing import Union
+from __future__ import annotations
+from typing import Callable
+import warnings
+import copy
+import inspect
+from collections.abc import Mapping, Iterable
 
 import torch
 from torch import Tensor
-from deepinv.physics.noise import GaussianNoise
+import torch.nn as nn
+from deepinv.physics.noise import NoiseModel, GaussianNoise, ZeroNoise
 from deepinv.utils.tensorlist import randn_like, TensorList
-from deepinv.optim.utils import least_squares, lsqr
+from deepinv.utils.nn import devices_equal
+from deepinv.optim.utils import least_squares, lsqr, least_squares_implicit_backward
+
+from deepinv.physics.functional import power_method
 
 
 class Physics(torch.nn.Module):  # parent class for forward models
@@ -15,7 +24,7 @@ class Physics(torch.nn.Module):  # parent class for forward models
 
     .. math::
 
-        y = N(A(x))
+        y = \noise{\forw{x}}
 
     where :math:`x` is an image of :math:`n` pixels, :math:`y` is the measurements of size :math:`m`,
     :math:`A:\xset\mapsto \yset` is a deterministic mapping capturing the physics of the acquisition
@@ -23,11 +32,11 @@ class Physics(torch.nn.Module):  # parent class for forward models
     the measurements.
 
     :param Callable A: forward operator function which maps an image to the observed measurements :math:`x\mapsto y`.
-    :param deepinv.physics.NoiseModel, Callable noise_model: function that adds noise to the measurements :math:`N(z)`.
+    :param deepinv.physics.NoiseModel, Callable noise_model: function that adds noise to the measurements :math:`\noise{z}`.
         See the noise module for some predefined functions.
     :param Callable sensor_model: function that incorporates any sensor non-linearities to the sensing process,
-        such as quantization or saturation, defined as a function :math:`\eta(z)`, such that
-        :math:`y=\eta\left(N(A(x))\right)`. By default, the `sensor_model` is set to the identity :math:`\eta(z)=z`.
+        such as quantization or saturation, defined as a function :math:`\sensor{z}`, such that
+        :math:`y=\sensor{\noise{\forw{x}}}`. By default, the `sensor_model` is set to the identity :math:`\sensor{z}=z`.
     :param int max_iter: If the operator does not have a closed form pseudoinverse, the gradient descent algorithm
         is used for computing it, and this parameter fixes the maximum number of gradient descent iterations.
     :param float tol: If the operator does not have a closed form pseudoinverse, the gradient descent algorithm
@@ -37,13 +46,16 @@ class Physics(torch.nn.Module):  # parent class for forward models
 
     def __init__(
         self,
-        A=lambda x, **kwargs: x,
-        noise_model=lambda x, **kwargs: x,
-        sensor_model=lambda x: x,
-        solver="gradient_descent",
-        max_iter=50,
-        tol=1e-4,
+        A: Callable = lambda x, **kwargs: x,
+        noise_model: NoiseModel | None = None,
+        sensor_model: Callable = lambda x: x,
+        solver: str = "gradient_descent",
+        max_iter: int = 50,
+        tol: float = 1e-4,
+        **kwargs,
     ):
+        if noise_model is None:
+            noise_model = ZeroNoise()
         super().__init__()
         self.noise_model = noise_model
         self.sensor_model = sensor_model
@@ -53,7 +65,12 @@ class Physics(torch.nn.Module):  # parent class for forward models
         self.tol = tol
         self.solver = solver
 
-    def __mul__(self, other):  #  physics3 = physics1 \circ physics2
+        if len(kwargs) > 0:
+            warnings.warn(
+                f"Arguments {kwargs} are passed to {self.__class__.__name__} but are ignored."
+            )
+
+    def __mul__(self, other):
         r"""
         Concatenates two forward operators :math:`A = A_1\circ A_2` via the mul operation
 
@@ -63,16 +80,12 @@ class Physics(torch.nn.Module):  # parent class for forward models
         :return: (:class:`deepinv.physics.Physics`) concatenated operator
 
         """
-        A = lambda x: self.A(other.A(x))  # (A' = A_1 A_2)
-        noise = self.noise_model
-        sensor = self.sensor_model
-        return Physics(
-            A=A,
-            noise_model=noise,
-            sensor_model=sensor,
-            max_iter=self.max_iter,
-            tol=self.tol,
+
+        warnings.warn(
+            "You are composing two physics objects. The resulting physics will not retain the original attributes. "
+            "You may instead retrieve attributes of the original physics by indexing the resulting physics."
         )
+        return compose(other, self, max_iter=self.max_iter, tol=self.tol)
 
     def stack(self, other):
         r"""
@@ -156,14 +169,19 @@ class Physics(torch.nn.Module):  # parent class for forward models
         This function uses gradient descent to find the inverse. It can be overwritten by a more efficient pseudoinverse in cases where closed form formulas exist.
 
         :param torch.Tensor y: a measurement :math:`y` to reconstruct via the pseudoinverse.
-        :param torch.Tensor x_init: initial guess for the reconstruction.
+        :param None, torch.Tensor x_init: initial guess for the reconstruction. If `None` (default) it is set to the adjoint of the forward operator (it it exists) applied to the measurements :math:`y`, i.e., :math:`x_0 = A^{\top}y`.
         :return: (:class:`torch.Tensor`) The reconstructed image :math:`x`.
 
         """
-
         if self.solver == "gradient_descent":
             if x_init is None:
-                x_init = self.A_adjoint(y)
+                if hasattr(self, "A_adjoint"):
+                    x_init = self.A_adjoint(y)
+                else:
+                    raise ValueError(
+                        "x_init must be provided for gradient descent solver if the physics does not have"
+                        " A_adjoint defined."
+                    )
 
             x = x_init
 
@@ -190,7 +208,7 @@ class Physics(torch.nn.Module):  # parent class for forward models
             x^* \in \underset{x}{\arg\min} \quad \|\forw{x}-y\|^2.
 
         :param str solver: solver to use. If the physics are non-linear, the only available solver is `'gradient_descent'`.
-            For linear operators, the options are `'CG'`, `'lsqr'`, `'BiCGStab'` and `'minres'` (see :func:`deepinv.optim.utils.least_squares` for more details).
+            For linear operators, the options are `'CG'`, `'lsqr'`, `'BiCGStab'` and `'minres'` (see :func:`deepinv.optim.linear.least_squares` for more details).
         :param int max_iter: maximum number of iterations for the solver.
         :param float tol: relative tolerance for the solver, stopping when :math:`\|A(x) - y\| < \text{tol} \|y\|`.
         """
@@ -218,31 +236,119 @@ class Physics(torch.nn.Module):  # parent class for forward models
         _, vjpfunc = torch.func.vjp(self.A, x)
         return vjpfunc(v)[0]
 
-    def update_parameters(self, **kwargs):
-        r"""
-        Updates the parameters of the operator.
-
-        """
-        for key, value in kwargs.items():
-            if (
-                value is not None
-                and hasattr(self, key)
-                and isinstance(value, torch.Tensor)
-            ):
-                setattr(self, key, torch.nn.Parameter(value, requires_grad=False))
-
     def update(self, **kwargs):
         r"""
-        Update the parameters of the forward operator.
+        Update the parameters of the physics: forward operator and noise model.
 
         :param dict kwargs: dictionary of parameters to update.
         """
         self.update_parameters(**kwargs)
-
-        # if self.noise_model is not None:
-        # check if noise model has a method named update_parameters
         if hasattr(self.noise_model, "update_parameters"):
             self.noise_model.update_parameters(**kwargs)
+
+    def update_parameters(self, **kwargs):
+        r"""
+
+        Update the parameters of the forward operator.
+
+        :param dict kwargs: dictionary of parameters to update.
+        """
+        if kwargs:
+            for key, value in kwargs.items():
+                if (
+                    value is not None
+                    and hasattr(self, key)
+                    and isinstance(value, torch.Tensor)
+                ):
+
+                    if isinstance(getattr(self, key), torch.Tensor):
+                        if value.device.type != getattr(self, key).device.type:
+                            warnings.warn(
+                                f"The provided tensor for parameter '{key}' is on a different device ({value.device}) than the current parameter device ({getattr(self, key).device}). The current device will be used.",
+                                stacklevel=2,
+                            )
+
+                    # Move `value` to the buffer's device before updating
+                    # regardless of where the `value` tensor is located.
+                    # Also performs type casting if necessary.
+                    # If getattr(self, key) is None, torch.Tensor.to will
+                    # ignore the call and just return the original tensor.
+                    setattr(self, key, value.to(getattr(self, key)))
+
+    # NOTE: Physics instances can hold instances of torch.Generator as
+    # (possibly nested) attributes and they cannot be copied using deepcopy
+    # natively. For this reason, we manually copy them beforehand and populate
+    # the copies using the memo parameter of deepcopy. For more details, see:
+    # https://github.com/pytorch/pytorch/issues/43672
+    # https://github.com/pytorch/pytorch/pull/49840
+    # https://discuss.pytorch.org/t/deepcopy-typeerror-cant-pickle-torch-c-generator-objects/104464
+    def clone(self):
+        r"""
+        Clone the forward operator by performing deepcopy to copy all attributes to new memory.
+
+        This method should be favored to `copy.deepcopy` as it works even in
+        the presence of `torch.Generator` objects. See `this issue
+        <https://github.com/pytorch/pytorch/issues/43672>` for more details.
+        """
+        memo = {}
+
+        # Traverse the object hierarchy graph of the forward operator
+        traversal_queue = [self]
+        seen = set()
+        while traversal_queue:
+            # 1. Get the next node to process
+            node = traversal_queue.pop()
+
+            # 2. Process the node
+            if isinstance(node, torch.Generator):
+                generator_device = node.device
+                obj_clone = torch.Generator(generator_device)
+                obj_clone.set_state(node.get_state())
+                node_id = id(node)
+                memo[node_id] = obj_clone
+
+            # 3. Compute its neighbors (attributes and values for mapping objects)
+            neighbors = []
+
+            # NOTE: Attribute resolution can be dynamic and return new objects,
+            # preventing the algorithm from terminating. To avoid that, we use
+            # inspect.getattr_static. We don't use inspect.getmembers_static
+            # because it was only introduced in Python 3.11 and we currently
+            # support Python 3.9 onwards.
+            for attr in dir(node):
+                value = inspect.getattr_static(node, attr, default=None)
+                if value is not None:
+                    neighbors.append(value)
+
+            # NOTE: It is necessary to include values for mapping objects for
+            # the case of submodules which are stored as entries in a
+            # dictionary instead of directly as attributes.
+            if isinstance(node, Mapping):
+                neighbors += list(node.values())
+
+            # 4. Queue the unseen neighbors
+            for neighbor in neighbors:
+                child_id = id(neighbor)
+                if child_id not in seen:
+                    seen.add(child_id)
+                    traversal_queue.append(neighbor)
+
+        return copy.deepcopy(self, memo=memo)
+
+    def compute_norm(self, x, verbose=True):
+        r"""
+        Computes an estimate of the operator norm of the forward operator :math:`\|A\|_2` at point `x`.
+
+        This function uses the power method to compute the operator norm.
+
+        :param torch.Tensor x: input tensor used to estimate the norm.
+        :param bool verbose: if `True`, prints the estimated norm.
+        :return: (:class:`torch.Tensor`) estimated operator norm.
+
+        """
+        linear_operator = lambda v: self.A_vjp(x, self.A_jvp(x, v))
+        norm = power_method(linear_operator, x, max_iter=100, tol=1e-6)
+        return norm
 
 
 class LinearPhysics(Physics):
@@ -262,13 +368,13 @@ class LinearPhysics(Physics):
 
     :param Callable A: forward operator function which maps an image to the observed measurements :math:`x\mapsto y`.
         It is recommended to normalize it to have unit norm.
-    :param Callable A_adjoint: transpose of the forward operator, which should verify the adjointness test.
-
-        .. note::
-
-            A_adjoint can be generated automatically using the :func:`deepinv.physics.adjoint_function`
-            method which relies on automatic differentiation, at the cost of a few extra computations per adjoint call.
-
+    :param None | Callable A_adjoint: transpose of the forward operator, which should verify the adjointness test.
+        By default, it is set to `None`, which means that the adjoint is computed automatically using :func:`deepinv.physics.adjoint_function`.
+        This automatic adjoint is computed using automatic differentiation, which is slower than a closed form adjoint, and can
+        have a larger memory footprint. If you want to use the automatic adjoint, you should set the `img_size` parameter
+        If you have a closed form for the adjoint, you can pass it as a callable function or rewrite the class method.
+    :param tuple img_size: (optional, only required if A_adjoint is not provided) Size of the signal/image `x`, e.g. `(C, ...)` where `C` is the number of channels and `...` are the spatial dimensions,
+        used for the automatic adjoint computation.
     :param Callable noise_model: function that adds noise to the measurements :math:`N(z)`.
         See the noise module for some predefined functions.
     :param Callable sensor_model: function that incorporates any sensor non-linearities to the sensing process,
@@ -278,7 +384,9 @@ class LinearPhysics(Physics):
         is used for computing it, and this parameter fixes the maximum number of conjugate gradient iterations.
     :param float tol: If the operator does not have a closed form pseudoinverse, a least squares algorithm
         is used for computing it, and this parameter fixes the relative tolerance of the least squares algorithm.
-    :param str solver: least squares solver to use. Choose between `'CG'`, `'lsqr'`, `'BiCGStab'` and `'minres'`. See :func:`deepinv.optim.utils.least_squares` for more details.
+    :param str solver: least squares solver to use. Choose between `'CG'`, `'lsqr'`, `'BiCGStab'` and `'minres'`. See :func:`deepinv.optim.linear.least_squares` for more details.
+    :param bool implicit_backward_solver: If `True`, uses implicit differentiation for computing gradients through the :meth:`deepinv.physics.LinearPhysics.A_dagger` and :meth:`deepinv.physics.LinearPhysics.prox_l2`, using :func:`deepinv.optim.linear.least_squares_implicit_backward` instead of :func:`deepinv.optim.linear.least_squares`. This can significantly reduce memory consumption, especially when using many iterations. If `False`, uses the standard autograd mechanism, which can be memory-intensive. Default is `True`.
+    :param torch.device, str device: cpu or cuda, every registered buffer and module parameters are recursively pushed onto the device during initialization.
 
     |sep|
 
@@ -334,12 +442,15 @@ class LinearPhysics(Physics):
     def __init__(
         self,
         A=lambda x, **kwargs: x,
-        A_adjoint=lambda x, **kwargs: x,
-        noise_model=lambda x, **kwargs: x,
+        A_adjoint=None,
+        img_size=None,
+        noise_model=ZeroNoise(),
         sensor_model=lambda x: x,
         max_iter=50,
         tol=1e-4,
-        solver="CG",
+        solver="lsqr",
+        implicit_backward_solver: bool = True,
+        device: torch.device | str = "cpu",
         **kwargs,
     ):
         super().__init__(
@@ -349,8 +460,50 @@ class LinearPhysics(Physics):
             max_iter=max_iter,
             solver=solver,
             tol=tol,
+            **kwargs,
         )
         self.A_adj = A_adjoint
+        self.img_size = img_size
+        self.implicit_backward_solver = implicit_backward_solver
+
+        _lstsq_conv_iter = 20  # heuristic number of iterations for convergence
+        if self.implicit_backward_solver and self.max_iter < _lstsq_conv_iter:
+            warnings.warn(
+                "Using implicit_backward_solver with a low number of iterations may produce inaccurate gradients during the backward pass. If you are not doing backpropagation through `A_dagger` or `prox_l2`, ignore this message. If you are training unfolded models, consider increasing max_iter."
+            )
+
+        device_holder = torch.tensor(0.0, device=device)
+        self.register_buffer("_device_holder", device_holder, persistent=False)
+        # pushes all parameters/buffers to the specified device, including `noise_model`
+        self.to(device)
+
+    @property
+    def device(self) -> torch.device | str:
+        r"""
+        Returns the device where the physics parameters/buffers are stored.
+
+        :return: device of the physics parameters.
+        """
+        warnings.warn(
+            "Following torch.nn.Module's design, the 'device' attribute is deprecated and will be removed in a future version. To move the module's buffers/parameters to a different device, use the `to()` method.",
+            DeprecationWarning,
+        )
+
+        return self._device_holder.device
+
+    @device.setter
+    def device(self, value: torch.device | str):
+        r"""
+        Sets the device where the physics parameters/buffers are stored.
+
+        :param device: device to which the physics parameters will be moved.
+        """
+        warnings.warn(
+            "Following torch.nn.Module's design, the 'device' attribute is deprecated and will be removed in a future version, i.e. doing `physics.device = device` will no longer work and throw an `AttributeError`. Use `physics.to(device)` instead.",
+            DeprecationWarning,
+        )
+
+        self.to(value)
 
     def A_adjoint(self, y, **kwargs):
         r"""
@@ -367,7 +520,17 @@ class LinearPhysics(Physics):
         :return: (:class:`torch.Tensor`) linear reconstruction :math:`\tilde{x} = A^{\top}y`.
 
         """
-        return self.A_adj(y, **kwargs)
+        if self.A_adj is None:
+            if self.img_size is None:
+                raise ValueError(
+                    "img_size must be set for using the automatic A_adjoint implementation."
+                    "Set img_size in the constructor of the LinearPhysics class or pass it as a keyword argument."
+                )
+            else:
+                tensor_size = (y.shape[0],) + self.img_size
+            return adjoint_function(self.A, tensor_size, device=y.device)(y, **kwargs)
+        else:
+            return self.A_adj(y, **kwargs)
 
     def A_vjp(self, x, v):
         r"""
@@ -378,7 +541,7 @@ class LinearPhysics(Physics):
             A_{vjp}(x, v) = \left. \frac{\partial A}{\partial x}  \right|_x^\top  v = \conj{A} v.
 
         :param torch.Tensor x: signal/image.
-        :param torch.Tensor v: vector.
+        :param torch.Tensor v: vector of the size of the measurements.
         :return: (:class:`torch.Tensor`) the VJP product between :math:`v` and the Jacobian.
         """
         return self.A_adjoint(v)
@@ -400,16 +563,16 @@ class LinearPhysics(Physics):
         A helper function that computes :math:`A^{\top}Ax`.
 
         This function can speed up computation when :math:`A^{\top}A` is available in closed form.
-        Otherwise it just cals :func:`deepinv.physics.Physics.A` and :func:`deepinv.physics.LinearPhysics.A_adjoint`.
+        Otherwise it just calls :func:`deepinv.physics.Physics.A` and :func:`deepinv.physics.LinearPhysics.A_adjoint`.
 
         :param torch.Tensor x: signal/image.
         :return: (:class:`torch.Tensor`) the product :math:`A^{\top}Ax`.
         """
         return self.A_adjoint(self.A(x, **kwargs), **kwargs)
 
-    def __mul__(self, other):
+    def __mul__(self, other, **kwargs):
         r"""
-        Concatenates two linear forward operators :math:`A = A_1\circ A_2` via the * operation
+        Concatenates two linear forward operators :math:`A = A_1 \circ A_2` via the * operation
 
         The resulting linear operator keeps the noise and sensor models of :math:`A_1`.
 
@@ -417,20 +580,7 @@ class LinearPhysics(Physics):
         :return: (:class:`deepinv.physics.LinearPhysics`) concatenated operator
 
         """
-        A = lambda x, **kwargs: self.A(other.A(x, **kwargs), **kwargs)  # (A' = A_1 A_2)
-        A_adjoint = lambda x, **kwargs: other.A_adjoint(
-            self.A_adjoint(x, **kwargs), **kwargs
-        )
-        noise = self.noise_model
-        sensor = self.sensor_model
-        return LinearPhysics(
-            A=A,
-            A_adjoint=A_adjoint,
-            noise_model=noise,
-            sensor_model=sensor,
-            max_iter=self.max_iter,
-            tol=self.tol,
-        )
+        return compose(other, self, max_iter=self.max_iter, tol=self.tol, **kwargs)
 
     def stack(self, other):
         r"""
@@ -452,74 +602,171 @@ class LinearPhysics(Physics):
         """
         return stack(self, other)
 
-    def compute_norm(self, x0, max_iter=100, tol=1e-3, verbose=True, **kwargs):
+    def compute_norm(
+        self,
+        x0: torch.Tensor,
+        max_iter: int = 100,
+        tol: float = 1e-3,
+        verbose: bool = True,
+        squared: bool = True,
+        **kwargs,
+    ) -> torch.Tensor:
         r"""
-        Computes the spectral :math:`\ell_2` norm (Lipschitz constant) of the operator
+        Computes the spectral :math:`\ell_2` norm (Lipschitz constant) of the operator :math:`A`.
 
-        :math:`A^{\top}A`, i.e., :math:`\|A^{\top}A\|`.
+        .. warning::
 
-        using the `power method <https://en.wikipedia.org/wiki/Power_iteration>`_.
+            By default, for backward compatibility, this method computes the **squared** spectral norm of :math:`A`,
+            i.e., :math:`\|A^{\top}A\|_2`. This behavior is deprecated and will change in a future version.
+            Set ``squared=False`` to compute the non-squared spectral norm :math:`\|A\|_2`, or use
+            :meth:`compute_sqnorm` to explicitly compute the squared norm.
 
-        :param torch.Tensor x0: initialisation point of the algorithm
+        Uses the `power method <https://en.wikipedia.org/wiki/Power_iteration>`_.
+
+        :param torch.Tensor x0: an unbatched tensor sharing its shape, dtype and device with the initial iterate of the algorithm (its values are ignored)
         :param int max_iter: maximum number of iterations
         :param float tol: relative variation criterion for convergence
         :param bool verbose: print information
+        :param bool squared: If ``True`` (default, deprecated), computes :math:`\|A^{\top}A\|_2` (squared spectral norm of :math:`A`).
+            Use :meth:`compute_sqnorm` instead.
+            If ``False``, computes :math:`\|A\|_2` (spectral norm of :math:`A`).
+        :param dict kwargs: optional parameters for the forward operator
 
-        :returns z: (float) spectral norm of :math:`\conj{A} A`, i.e., :math:`\|\conj{A} A\|`.
+        :return: (torch.Tensor) spectral norm. If ``squared=True``, returns :math:`\|A^{\top}A\|_2` (squared spectral norm of :math:`A`).
+            If ``squared=False``, returns :math:`\|A\|_2` (spectral norm of :math:`A`).
         """
-        x = torch.randn_like(x0)
-        x /= torch.norm(x)
-        zold = torch.zeros_like(x)
-        for it in range(max_iter):
-            y = self.A(x, **kwargs)
-            y = self.A_adjoint(y, **kwargs)
-            z = torch.matmul(x.conj().reshape(-1), y.reshape(-1)) / torch.norm(x) ** 2
+        if squared is True:
+            warnings.warn(
+                "Using `compute_norm(squared=True)` is deprecated. "
+                "Use `compute_sqnorm()` instead to compute the squared spectral norm (||A^T A||_2). "
+                "In a future version, `compute_norm()` will compute the non-squared spectral norm (||A||_2) by default.",
+                DeprecationWarning,
+                stacklevel=1,
+            )
+        elif squared is not False:
+            raise ValueError(f"squared must be True or False, got {squared}")
 
-            rel_var = torch.norm(z - zold)
-            if rel_var < tol and verbose:
-                print(
-                    f"Power iteration converged at iteration {it}, value={z.item():.2f}"
-                )
-                break
-            zold = z
-            x = y / torch.norm(y)
+        # Compute squared norm using compute_sqnorm
+        sqnorm = self.compute_sqnorm(
+            x0, max_iter=max_iter, tol=tol, verbose=verbose, **kwargs
+        )
 
-        return z.real
+        # Return squared or non-squared norm based on parameter
+        if squared:
+            return sqnorm
+        else:
+            return sqnorm.sqrt()
 
-    def adjointness_test(self, u, **kwargs):
+    def compute_sqnorm(
+        self,
+        x0: torch.Tensor,
+        *,
+        max_iter: int = 100,
+        tol: float = 1e-3,
+        verbose: bool = True,
+        rng: torch.Generator | None = None,
+        **kwargs,
+    ) -> torch.Tensor:
         r"""
-        Numerically check that :math:`A^{\top}` is indeed the adjoint of :math:`A`.
+        Computes the squared spectral :math:`\ell_2` norm of the operator :math:`A`.
 
-        :param torch.Tensor u: initialisation point of the adjointness test method
+        This is equivalent to computing the spectral norm of :math:`A^{\top}A`, i.e., :math:`\|A^{\top}A\|_2`.
 
-        :return: (float) a quantity that should be theoretically 0. In practice, it should be of the order of the chosen dtype precision (i.e. single or double).
+        Uses the `power method <https://en.wikipedia.org/wiki/Power_iteration>`_.
+
+        :param torch.Tensor x0: an unbatched tensor sharing its shape, dtype and device with the initial iterate of the algorithm (its values are ignored)
+        :param int max_iter: maximum number of iterations
+        :param float tol: relative variation criterion for convergence
+        :param bool verbose: print information
+        :param dict kwargs: optional parameters for the forward operator
+
+        :return: (torch.Tensor) squared spectral norm of :math:`A`, i.e., :math:`\|A^{\top}A\|_2 = \|A\|_2^2`.
+        """
+        if rng is None:
+            rng = torch.Generator(x0.device)
+        return power_method(
+            operator=self.A_adjoint_A,
+            x0=x0,
+            max_iter=max_iter,
+            tol=tol,
+            verbose=verbose,
+            **kwargs,
+        )
+
+    def adjointness_test(
+        self, u=None, img_size=None, num_samples=1, device=None, dtype=None, **kwargs
+    ):
+        r"""
+        Numerically check that the implemented adjoint :math:`B` (i.e. :meth:`A_adjoint`) is indeed the adjoint :math:`A^{\top}` of :math:`A`.
+
+        Computes a Monte Carlo estimate of the relative error
+
+        .. math::
+
+            \frac{\| A - B^{\top}\|_F}{\| A \|_F}
+
+        using that :math:`\mathbb{E}_{u,v} |u^{\top} M v|^2 = \|M\|_F^2` for standard Gaussian random vectors :math:`u` and :math:`v`.
+        The numerator is estimated as :math:`\sqrt{\mathbb{E}_{u,v} |v^{\top} A u - u^{\top} B v|^2}`
+        and the denominator as :math:`\sqrt{\mathbb{E}_{u,v} |v^{\top} A u|^2}`,
+        where the expectations are approximated with ``num_samples`` samples.
+
+        :param tuple img_size: Size of the signal/image `x`, e.g. `(C, ...)` where `C` is the number of channels and `...` are the spatial dimensions,
+        :param torch.Tensor, None u: (optional, only required if img_size is not provided) input tensor to the physics, only used to extract the `img_size`, `device` and `dtype`
+        :param int num_samples: number of random samples to use for the estimate. The more samples, the more accurate the estimate.
+        :param torch.device, str, None device: device to use for the computation. If `None`, uses the device of the u (if provided), otherwise sets to `cpu`.
+        :param torch.dtype, None dtype: dtype of the random input. If `None`, uses the dtype of `u` (if provided), otherwise `torch.float`.
+
+        :return: a scalar relative error that should be theoretically 0. For exact adjointness, it should be of the order of the chosen dtype precision (i.e. single or double).
 
         """
-        u_in = u  # .type(self.dtype)
+
+        device = (
+            device
+            if device is not None
+            else (u.device if u is not None else torch.device("cpu"))
+        )
+
+        if dtype is None:
+            dtype = u.dtype if u is not None else torch.float
+
+        if u is not None:
+            img_size = u.shape[1:]
+        elif img_size is None:
+            if self.img_size is not None:
+                img_size = self.img_size
+            else:
+                raise ValueError(
+                    "Either img_size or u must be provided for the adjointness test."
+                )
+
+        u_in = torch.randn((num_samples,) + tuple(img_size), device=device, dtype=dtype)
+
+        def inner(a, b):
+            # per-sample inner product <a, b>, supporting tuples, lists and TensorLists
+            if isinstance(a, (tuple, list, TensorList)):
+                return sum(inner(ai, bi) for ai, bi in zip(a, b, strict=True))
+            return (a.conj() * b).reshape(num_samples, -1).sum(-1)
+
         Au = self.A(u_in, **kwargs)
 
-        if isinstance(Au, tuple) or isinstance(Au, list):
-            V = [randn_like(au) for au in Au]
-            Atv = self.A_adjoint(V, **kwargs)
-            s1 = 0
-            for au, v in zip(Au, V):
-                s1 += (v.conj() * au).flatten().sum()
-
+        if isinstance(Au, (tuple, list)):
+            v = [randn_like(au) for au in Au]
         else:
             v = randn_like(Au)
-            Atv = self.A_adjoint(v, **kwargs)
+        Atv = self.A_adjoint(v, **kwargs)
 
-            s1 = (v.conj() * Au).flatten().sum()
+        s1 = inner(v, Au)
+        s2 = inner(u_in, Atv)
 
-        s2 = (Atv * u_in.conj()).flatten().sum()
-
-        return s1.conj() - s2
+        error = (s1.conj() - s2).abs().pow(2).mean().sqrt()
+        norm = s1.abs().pow(2).mean().sqrt()
+        return error / norm
 
     def condition_number(self, x, max_iter=500, tol=1e-6, verbose=False, **kwargs):
         r"""
         Computes an approximation of the condition number of the linear operator :math:`A`.
 
-        Uses the LSQR algorithm, see :func:`deepinv.optim.utils.lsqr` for more details.
+        Uses the LSQR algorithm, see :func:`deepinv.optim.linear.lsqr` for more details.
 
         :param torch.Tensor x: Any input tensor (e.g. random)
         :param int max_iter: maximum number of iterations
@@ -552,8 +799,13 @@ class LinearPhysics(Physics):
             \underset{x}{\arg\min} \; \frac{\gamma}{2}\|Ax-y\|^2 + \frac{1}{2}\|x-z\|^2
 
         :param torch.Tensor y: measurements tensor
-        :param torch.Tensor z: signal tensor
+        :param torch.Tensor, float, int, None z: signal tensor
         :param float gamma: hyperparameter of the proximal operator
+        :param str solver: solver to use for the proximal operator, see :func:`deepinv.optim.linear.least_squares` for details
+        :param int max_iter: maximum number of iterations for iterative solvers
+        :param float tol: tolerance for iterative solvers
+        :param bool verbose: whether to print information during the solver execution
+        :param int scale: scale at which to apply the physics operator
         :return: (:class:`torch.Tensor`) estimated signal tensor
 
         """
@@ -564,22 +816,42 @@ class LinearPhysics(Physics):
         if solver is not None:
             self.solver = solver
 
-        return least_squares(
-            self.A,
-            self.A_adjoint,
-            y,
-            solver=solver,
-            gamma=gamma,
-            verbose=verbose,
-            init=z,
-            z=z,
-            parallel_dim=[0],
-            ATA=self.A_adjoint_A,
-            AAT=self.A_A_adjoint,
-            max_iter=self.max_iter,
-            tol=self.tol,
-            **kwargs,
-        )
+        if z is None or isinstance(z, float) or isinstance(z, int):
+            z = torch.full_like(
+                self.A_adjoint(y), fill_value=0.0 if z is None else float(z)
+            )
+
+        if not self.implicit_backward_solver:
+            return least_squares(
+                self.A,
+                self.A_adjoint,
+                y,
+                solver=solver,
+                gamma=gamma,
+                verbose=verbose,
+                init=z,
+                z=z,
+                parallel_dim=[0],
+                ATA=self.A_adjoint_A,
+                AAT=self.A_A_adjoint,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                **kwargs,
+            )
+        else:
+            return least_squares_implicit_backward(
+                self,
+                y,
+                z=z,
+                init=z,
+                solver=solver,
+                gamma=gamma,
+                verbose=verbose,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                parallel_dim=[0],
+                **kwargs,
+            )
 
     def A_dagger(
         self, y, solver="CG", max_iter=None, tol=None, verbose=False, **kwargs
@@ -590,7 +862,7 @@ class LinearPhysics(Physics):
         This function can be overwritten by a more efficient pseudoinverse in cases where closed form formulas exist.
 
         :param torch.Tensor y: a measurement :math:`y` to reconstruct via the pseudoinverse.
-        :param str solver: least squares solver to use. Choose between 'CG', 'lsqr' and 'BiCGStab'. See :func:`deepinv.optim.utils.least_squares` for more details.
+        :param str solver: least squares solver to use. Choose between `'CG'`, `'lsqr'`, `'BiCGStab'` and `'minres'`. See :func:`deepinv.optim.linear.least_squares` for more details.
         :return: (:class:`torch.Tensor`) The reconstructed image :math:`x`.
 
         """
@@ -600,20 +872,159 @@ class LinearPhysics(Physics):
             self.tol = tol
         if solver is not None:
             self.solver = solver
+        if not self.implicit_backward_solver:
+            return least_squares(
+                self.A,
+                self.A_adjoint,
+                y,
+                parallel_dim=[0],
+                AAT=self.A_A_adjoint,
+                verbose=verbose,
+                ATA=self.A_adjoint_A,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                solver=self.solver,
+                **kwargs,
+            )
+        else:
+            return least_squares_implicit_backward(
+                self,
+                y,
+                z=None,
+                init=None,
+                parallel_dim=[0],
+                gamma=1e8,  # Large gamma to approximate A_dagger
+                verbose=verbose,
+                max_iter=self.max_iter,
+                tol=self.tol,
+                solver=self.solver,
+                **kwargs,
+            )
 
-        return least_squares(
-            self.A,
-            self.A_adjoint,
-            y,
-            parallel_dim=[0],
-            AAT=self.A_A_adjoint,
-            verbose=verbose,
-            ATA=self.A_adjoint_A,
-            max_iter=self.max_iter,
-            tol=self.tol,
-            solver=self.solver,
-            **kwargs,
+
+class ComposedPhysics(Physics):
+    r"""
+    Composes multiple physics operators into a single operator.
+
+    The measurements produced by the resulting model are defined as
+
+    .. math::
+
+        \noise{\forw{x}} = N_k(A_k(\dots A_2(A_1(x))))
+
+    where :math:`A_i(\cdot)` is the ith physics operator and :math:`N_k(\cdot)` is the noise of the last operator.
+
+    :param Iterable[deepinv.physics.Physics] physics: variable number of physics to compose.
+    """
+
+    def __init__(self, *physics: Iterable[Physics], **kwargs):
+        super().__init__()
+
+        self.physics_list = nn.ModuleList([])
+        for physics_item in physics:
+            self.physics_list.extend(
+                [physics_item]
+                if not isinstance(physics_item, ComposedPhysics)
+                else physics_item.physics_list
+            )
+        self.noise_model = physics[-1].noise_model
+        self.sensor_model = physics[-1].sensor_model
+
+    def A(self, x: Tensor, **kwargs) -> Tensor:
+        r"""
+        Computes forward of composed operator
+
+        .. math::
+
+            y = A_k(\dots(A_1(x)))
+
+        :param torch.Tensor x: signal/image
+        :return: measurements
+        """
+        for physics in self.physics_list:
+            x = physics.A(x, **kwargs)
+        return x
+
+    def update_parameters(self, **kwargs):
+        r"""
+        Updates the parameters of each operator in the composed operator.
+
+        :param dict kwargs: dictionary of parameters to update.
+        """
+        for physics in self.physics_list:
+            physics.update_parameters(**kwargs)
+
+    def __str__(self):
+        return (
+            "ComposedPhysics("
+            + "\n".join([f"{p}" for p in reversed(self.physics_list)])
+            + ")"
         )
+
+    def __repr__(self):
+        return self.__str__()
+
+    def __getitem__(self, item):
+        r"""
+        Returns the physics operator at index `item`.
+
+        :param int item: index of the physics operator
+        """
+        return self.physics_list[item]
+
+
+class ComposedLinearPhysics(ComposedPhysics, LinearPhysics):
+    r"""
+    Composes multiple linear physics operators into a single operator.
+
+    The measurements produced by the resulting model are defined as
+
+    .. math::
+
+        \noise{\forw{x}} = N_k(A_k \dots A_2(A_1(x)))
+
+    where :math:`A_i(\cdot)` is the i-th physics operator and :math:`N_k(\cdot)` is the noise of the last operator.
+
+    :param Iterable[deepinv.physics.LinearPhysics] physics: variable number of physics to compose.
+    """
+
+    def __init__(self, *physics: Iterable[LinearPhysics], **kwargs):
+        super().__init__(*physics, **kwargs)
+
+    def A_adjoint(self, y: Tensor, **kwargs) -> Tensor:
+        r"""
+        Computes adjoint of composed operator
+
+        .. math::
+
+            x = A_1^{\top} A_2^{\top} \dots A_k^{\top} y
+
+        :param torch.Tensor y: measurements
+        :return: signal/image
+        """
+        for physics in reversed(self.physics_list):
+            y = physics.A_adjoint(y, **kwargs)
+        return y
+
+
+def compose(*physics: Iterable[Physics | LinearPhysics], **kwargs):
+    r"""
+    Composes multiple forward operators :math:`A = A_1\circ A_2\circ \dots \circ A_n`.
+
+    The measurements produced by the resulting model are :class:`deepinv.utils.TensorList` objects, where
+    each entry corresponds to the measurements of the corresponding operator.
+
+    :param Iterable[deepinv.physics.Physics | deepinv.physics.LinearPhysics] physics: Physics operators :math:`A_i` to be composed.
+    """
+    if any(isinstance(phys, DecomposablePhysics) for phys in physics):
+        warnings.warn(
+            "At least one input physics is a DecomposablePhysics, but resulting physics will not be decomposable. `A_dagger` and `prox_l2` will fall back to approximate methods, which may impact performance."
+        )
+
+    if all(isinstance(phys, LinearPhysics) for phys in physics):
+        return ComposedLinearPhysics(*physics, **kwargs)
+    else:
+        return ComposedPhysics(*physics, **kwargs)
 
 
 class DecomposablePhysics(LinearPhysics):
@@ -626,14 +1037,23 @@ class DecomposablePhysics(LinearPhysics):
 
         A = U\text{diag}(s)V^{\top} \in \mathbb{R}^{m\times n}
 
-    where :math:`U\in\mathbb{C}^{n\times n}` and :math:`V\in\mathbb{C}^{m\times m}`
-    are orthonormal linear transformations and :math:`s\in\mathbb{R}_{+}^{n}` are the singular values.
+    where :math:`U\in\mathbb{C}^{m\times m}` and :math:`V\in\mathbb{C}^{n\times n}`
+    are orthonormal linear transformations and :math:`\text{diag}(s)\in\mathbb{R}_{+}^{m \times n}` is the possibly rectangular singular values matrix.
 
-    :param Callable U: orthonormal transformation
-    :param Callable U_adjoint: transpose of U
-    :param Callable V: orthonormal transformation
-    :param Callable V_adjoint: transpose of V
-    :param torch.nn.parameter.Parameter, float params: Singular values of the transform
+    :param None | Callable U: orthonormal transformation. If `None` (default), it is set to the identity function.
+    :param None | Callable V_adjoint: transpose of V. If `None` (default), it is set to the identity function.
+    :param tuple img_size: (optional, only required if V and/or U_adjoint are not provided) size of the signal/image `x`, e.g. `(C, ...)` where `C` is the number of channels and `...` are the spatial dimensions,
+        used for the automatic adjoint computation.
+    :param None | Callable U_adjoint: transpose of U. If `None` (default), it is computed automatically using :func:`deepinv.physics.adjoint_function`
+        from the `U` function and the `img_size` parameter.
+        This automatic adjoint is computed using automatic differentiation, which is slower than a closed form adjoint, and can
+        have a larger memory footprint. If you want to use the automatic adjoint, you should set the `img_size` parameter.
+    :param None | Callable V: If `None` (default), it is computed automatically using :func:`deepinv.physics.adjoint_function`
+        from the `V_adjoint` function and the `img_size` parameter.
+        This automatic adjoint is computed using automatic differentiation, which is slower than a closed form adjoint, and can
+        have a larger memory footprint. If you want to use the automatic adjoint, you should set the `img_size` parameter.
+    :param torch.nn.parameter.Parameter, float mask: Singular values of the transform
+    :param torch.device, str device: cpu or cuda, every registered buffer and module parameters are recursively pushed onto the device during initialization.
 
     |sep|
 
@@ -643,7 +1063,7 @@ class DecomposablePhysics(LinearPhysics):
 
         >>> from deepinv.physics import DecomposablePhysics
         >>> seed = torch.manual_seed(0)  # Random seed for reproducibility
-        >>> tensor_size = (1, 1, 3, 3)  # Input size
+        >>> img_size = (1, 1, 3, 3)  # Input size
         >>> mask = torch.tensor([[1, 0, 1], [1, 0, 1], [1, 0, 1]])  # Binary mask
         >>> U = lambda x: x  # U is the identity operation
         >>> U_adjoint = lambda x: x  # U_adjoint is the identity operation
@@ -654,7 +1074,7 @@ class DecomposablePhysics(LinearPhysics):
 
         Apply the operator to a random tensor:
 
-        >>> x = torch.randn(tensor_size)
+        >>> x = torch.randn(img_size)
         >>> with torch.no_grad():
         ...     physics.A(x)  # Apply the masking
         tensor([[[[ 1.5410, -0.0000, -2.1788],
@@ -665,20 +1085,37 @@ class DecomposablePhysics(LinearPhysics):
 
     def __init__(
         self,
-        U=lambda x: x,
-        U_adjoint=lambda x: x,
-        V=lambda x: x,
-        V_adjoint=lambda x: x,
+        U=None,
+        V_adjoint=None,
+        img_size=None,
+        U_adjoint=None,
+        V=None,
         mask=1.0,
+        device: torch.device | str = "cpu",
         **kwargs,
     ):
-        super().__init__(**kwargs)
-        self._V = V
-        self._U = U
-        self._U_adjoint = U_adjoint
-        self._V_adjoint = V_adjoint
+        super().__init__(device=device, **kwargs)
+
+        if U is None and not (U_adjoint is None):  # pragma: no cover
+            raise ValueError("U must be provided if U_adjoint is provided.")
+        if V_adjoint is None and not (V is None):  # pragma: no cover
+            raise ValueError("V_adjoint must be provided if V is provided.")
+
+        # set to identity if not provided
+        self._V_adjoint = (lambda x: x) if V_adjoint is None else V_adjoint
+        self._U = (lambda x: x) if U is None else U
+
+        # if U is the identity, we set U_adjoint as the identity as well
+        self._U_adjoint = (lambda x: x) if U is None else U_adjoint
+
+        # if V_adjoint is the identity, we set V as the identity as well
+        self._V = (lambda x: x) if V_adjoint is None else V
+
         mask = torch.tensor(mask) if not isinstance(mask, torch.Tensor) else mask
-        self.mask = mask
+        self.img_size = img_size
+        self.register_buffer("mask", mask)
+
+        self.to(device)
 
     def A(self, x, mask=None, **kwargs) -> Tensor:
         r"""
@@ -754,7 +1191,7 @@ class DecomposablePhysics(LinearPhysics):
         """
         return self._U(x)
 
-    def V(self, x):
+    def V(self, x, **kwargs):
         r"""
         Applies the :math:`V` operator of the SVD decomposition.
 
@@ -764,9 +1201,21 @@ class DecomposablePhysics(LinearPhysics):
 
         :param torch.Tensor x: input tensor
         """
-        return self._V(x)
+        if self._V is None:
+            if self.img_size is None:
+                raise ValueError(
+                    "img_size must be set for using the automatic V implementation. "
+                    "Set img_size in the constructor of the DecomposablePhysics class or pass it as a keyword argument."
+                )
+            else:
+                tensor_size = (x.shape[0],) + self.img_size
+            return adjoint_function(self.V_adjoint, tensor_size, device=x.device)(
+                x, **kwargs
+            )
+        else:
+            return self._V(x)
 
-    def U_adjoint(self, x):
+    def U_adjoint(self, x, **kwargs):
         r"""
         Applies the :math:`U^{\top}` operator of the SVD decomposition.
 
@@ -776,7 +1225,17 @@ class DecomposablePhysics(LinearPhysics):
 
         :param torch.Tensor x: input tensor
         """
-        return self._U_adjoint(x)
+        if self._U_adjoint is None:
+            if self.img_size is None:
+                raise ValueError(
+                    "img_size must be set for using the automatic U_adjoint implementation. "
+                    "Set img_size in the constructor of the DecomposablePhysics class or pass it as a keyword argument."
+                )
+            else:
+                tensor_size = (x.shape[0],) + self.img_size
+            return adjoint_function(self.U, tensor_size, device=x.device)(x, **kwargs)
+        else:
+            return self._U_adjoint(x)
 
     def V_adjoint(self, x):
         r"""
@@ -795,13 +1254,24 @@ class DecomposablePhysics(LinearPhysics):
         Computes proximal operator of :math:`f(x)=\frac{\gamma}{2}\|Ax-y\|^2`
         in an efficient manner leveraging the singular vector decomposition.
 
-        :param torch.Tensor, float z: signal tensor
+        :param torch.Tensor, float, int, None z: signal tensor
         :param torch.Tensor y: measurements tensor
         :param float gamma: hyperparameter :math:`\gamma` of the proximal operator
         :return: (:class:`torch.Tensor`) estimated signal tensor
 
         """
-        b = self.A_adjoint(y) + 1 / gamma * z
+        # The 1 / gamma * z term is omitted when z is a zero scalar, where it
+        # contributes nothing, and when z is None, which means "no z" as it
+        # does in LinearPhysics.prox_l2.  That method accepts the same inputs
+        # and normalises them with torch.full_like, but expanding z into a full
+        # tensor is not an option here: subclasses such as BlurFFT use rfft, so
+        # gamma is a half-spectrum of width W//2+1 while an expanded z has full
+        # width W, and the product fails to broadcast before the addition is
+        # reached.
+        if z is None or (isinstance(z, (int, float)) and z == 0):
+            b = self.A_adjoint(y)
+        else:
+            b = self.A_adjoint(y) + 1 / gamma * z
         if isinstance(self.mask, float):
             scaling = self.mask**2 + 1 / gamma
         else:
@@ -809,6 +1279,7 @@ class DecomposablePhysics(LinearPhysics):
                 isinstance(gamma, torch.Tensor) and gamma.dim() < self.mask.dim()
             ):  # may be the case when mask is fft related
                 gamma = gamma[(...,) + (None,) * (self.mask.dim() - gamma.dim())]
+                gamma = gamma.to(device=self.mask.device, dtype=self.mask.real.dtype)
             scaling = torch.conj(self.mask) * self.mask + 1 / gamma
         x = self.V(self.V_adjoint(b) / scaling)
         return x
@@ -825,10 +1296,9 @@ class DecomposablePhysics(LinearPhysics):
 
         # avoid division by singular value = 0
         if not isinstance(self.mask, float):
-            mask = torch.zeros_like(self.mask)
-            mask[self.mask > 1e-5] = 1 / self.mask[self.mask > 1e-5]
+            mask = torch.where(self.mask > 1e-5, self.mask.reciprocal(), 0.0)
         else:
-            mask = 1 / self.mask
+            mask = 0.0 if self.mask <= 1e-5 else 1.0 / self.mask
 
         return self.V(self.U_adjoint(y) * mask)
 
@@ -840,7 +1310,8 @@ class Denoising(DecomposablePhysics):
 
     The linear operator is just the identity mapping :math:`A(x)=x`
 
-    :param torch.nn.Module noise: noise distribution, e.g., :class:`deepinv.physics.GaussianNoise`, or a user-defined torch.nn.Module.
+    :param torch.nn.Module noise: noise distribution, e.g., :class:`deepinv.physics.GaussianNoise`, or a user-defined torch.nn.Module. By default, it is set to Gaussian noise with a standard deviation of 0.1.
+    :param torch.device, str device: cpu or cuda, every registered buffer and module parameters are recursively pushed onto the device during initialization.
 
     |sep|
 
@@ -860,8 +1331,23 @@ class Denoising(DecomposablePhysics):
 
     """
 
-    def __init__(self, noise_model=GaussianNoise(sigma=0.1), **kwargs):
-        super().__init__(noise_model=noise_model, **kwargs)
+    def __init__(
+        self,
+        noise_model: NoiseModel | None = None,
+        device: str | torch.device = "cpu",
+        **kwargs,
+    ):
+        if noise_model is None:
+            noise_model = GaussianNoise(sigma=0.1)
+
+        if noise_model.rng is not None:
+            if not devices_equal(noise_model.rng.device, device):
+                warnings.warn(
+                    f"argument `device`={device} is different from the random generator device of the noise model, `noise_model.rng.device`={noise_model.rng.device}. This will likely lead to errors during execution. The device argument will be ignored in favor of `noise_model.rng.device`={noise_model.rng.device}."
+                )
+                device = noise_model.rng.device
+
+        super().__init__(noise_model=noise_model, device=device, **kwargs)
 
 
 def adjoint_function(A, input_size, device="cpu", dtype=torch.float):
@@ -890,23 +1376,44 @@ def adjoint_function(A, input_size, device="cpu", dtype=torch.float):
 
     """
     x = torch.ones(input_size, device=device, dtype=dtype)
-    (_, vjpfunc) = torch.func.vjp(A, x)
+    _, vjpfunc = torch.func.vjp(A, x)
     batches = x.size()[0]
 
-    def adjoint(y):
-        if y.size()[0] < batches:
-            y2 = torch.zeros((batches,) + y.shape[1:], device=y.device, dtype=y.dtype)
-            y2[: y.size()[0], ...] = y
-            return vjpfunc(y2)[0][: y.size()[0], ...]
-        elif y.size()[0] > batches:
-            raise ValueError("Batch size of A_adjoint input is larger than expected")
-        else:
-            return vjpfunc(y)[0]
+    # NOTE: In certain cases A(x) can't be automatically differentiated
+    # infinitely many times wrt x. In that case, the adjoint of A computed
+    # using automatic differentiation might not be automatically differentiable
+    # either. We avoid this problem by using the involutive property of the
+    # adjoint operator, i.e.,  (A^\top)^\top = A, and we specifically define
+    # the adjoint of the adjoint as the original linear operator A. For more
+    # details, see https://github.com/deepinv/deepinv/issues/511
+    class Adjoint(torch.autograd.Function):
+        @staticmethod
+        def forward(y):
+            if y.size()[0] < batches:
+                y2 = torch.zeros(
+                    (batches,) + y.shape[1:], device=y.device, dtype=y.dtype
+                )
+                y2[: y.size()[0], ...] = y
+                return vjpfunc(y2)[0][: y.size()[0], ...]
+            elif y.size()[0] > batches:
+                raise ValueError(
+                    "Batch size of A_adjoint input is larger than expected"
+                )
+            else:
+                return vjpfunc(y)[0]
 
-    return adjoint
+        @staticmethod
+        def setup_context(ctx, inputs, outputs):
+            pass
+
+        @staticmethod
+        def backward(ctx, grad_output):
+            return A(grad_output)
+
+    return Adjoint.apply
 
 
-def stack(*physics: Union[Physics, LinearPhysics]):
+def stack(*physics: Physics | LinearPhysics):
     r"""
     Stacks multiple forward operators :math:`A = \begin{bmatrix} A_1(x) \\ A_2(x) \\ \vdots \\ A_n(x) \end{bmatrix}`.
 
@@ -1045,6 +1552,13 @@ class StackedLinearPhysics(StackedPhysics, LinearPhysics):
         else:
             raise ValueError("reduction must be either sum, mean or none.")
 
+        if reduction != "sum":
+            warnings.warn(
+                f"Using `reduction={reduction}` is deprecated and will be removed in a future version. Using `reduction={reduction}` breaks the adjointness property of the operator, and can lead to suboptimal performance of certain algorithms. Use `reduction='sum'` instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
     def A_adjoint(self, y: TensorList, **kwargs) -> torch.Tensor:
         r"""
         Computes the adjoint of the stacked operator, defined as
@@ -1061,12 +1575,3 @@ class StackedLinearPhysics(StackedPhysics, LinearPhysics):
                 for i, physics in enumerate(self.physics_list)
             ]
         )
-
-    def update_parameters(self, **kwargs):
-        r"""
-        Updates the parameters of the stacked operator.
-
-        :param dict kwargs: dictionary of parameters to update.
-        """
-        for physics in self.physics_list:
-            physics.update_parameters(**kwargs)

@@ -1,8 +1,7 @@
-from deepinv.physics.noise import GaussianNoise
+from deepinv.physics.noise import ZeroNoise
 from deepinv.physics.forward import StackedLinearPhysics
 from deepinv.physics.blur import Downsampling
 from deepinv.physics.range import Decolorize
-from deepinv.optim.utils import conjugate_gradient
 from deepinv.utils.tensorlist import TensorList
 
 
@@ -25,10 +24,10 @@ class Pansharpen(StackedLinearPhysics):
     :param int factor: downsampling factor/ratio.
     :param str, tuple, list srf: spectral response function of the decolorize operator to produce grayscale from multispectral.
         See :class:`deepinv.physics.Decolorize` for parameter options. Defaults to ``flat`` i.e. simply average the bands.
-    :param bool use_brovey: if ``True``, use the `Brovey method <https://ieeexplore.ieee.org/document/6998089>`_
+    :param bool use_brovey: if ``True``, use the Brovey method :footcite:t:`vivone2014critical`.
         to compute the pansharpening, otherwise use the conjugate gradient method.
-    :param torch.nn.Module noise_color: noise model for the RGB image.
-    :param torch.nn.Module noise_gray: noise model for the grayscale image.
+    :param torch.nn.Module noise_color: noise model for the RGB image. It defaults to zero noise.
+    :param torch.nn.Module noise_gray: noise model for the grayscale image. It defaults to zero noise.
     :param torch.device, str device: torch device.
     :param str padding: options are ``'valid'``, ``'circular'``, ``'replicate'`` and ``'reflect'``.
         If ``padding='valid'`` the blurred output is smaller than the image (no padding)
@@ -62,8 +61,8 @@ class Pansharpen(StackedLinearPhysics):
         filter="bilinear",
         factor=4,
         srf="flat",
-        noise_color=GaussianNoise(sigma=0.0),
-        noise_gray=GaussianNoise(sigma=0.05),
+        noise_color=None,
+        noise_gray=None,
         use_brovey=True,
         device="cpu",
         padding="circular",
@@ -71,10 +70,11 @@ class Pansharpen(StackedLinearPhysics):
         eps=1e-6,
         **kwargs,
     ):
-        assert len(img_size) == 3, "img_size must be of shape (C,H,W)"
+        if len(img_size) != 3:  # pragma: no cover
+            raise ValueError("img_size must be of shape (C,H,W)")
 
-        noise_color = noise_color if noise_color is not None else lambda x: x
-        noise_gray = noise_gray if noise_gray is not None else lambda x: x
+        noise_color = noise_color if noise_color is not None else ZeroNoise()
+        noise_gray = noise_gray if noise_gray is not None else ZeroNoise()
         self.use_brovey = use_brovey
         self.normalize = normalize
         self.eps = eps
@@ -91,18 +91,21 @@ class Pansharpen(StackedLinearPhysics):
             srf=srf, noise_model=noise_gray, channels=img_size[0], device=device
         )
 
-        super().__init__(physics_list=[downsampling, decolorize], **kwargs)
+        super().__init__(
+            physics_list=[downsampling, decolorize], device=device, **kwargs
+        )
 
         # Set convenience attributes
         self.downsampling = downsampling
         self.decolorize = decolorize
         self.solver = "lsqr"  # more stable than CG
+        self.to(device)
 
     def A_dagger(self, y: TensorList, **kwargs):
         """
         If the Brovey method is used, compute the classical Brovey solution, otherwise compute the conjugate gradient solution.
 
-        See `review paper <https://ieeexplore.ieee.org/document/6998089>`_ for details.
+        See the review paper :footcite:t:`vivone2014critical` for more details.
 
         :param deepinv.utils.TensorList y: input tensorlist of (MS, PAN)
         :return: Tensor of image pan-sharpening using the Brovey method.

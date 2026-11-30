@@ -1,22 +1,22 @@
-from typing import Dict, Union
+from __future__ import annotations
 import hashlib
 import os
 import shutil
 import zipfile
 import tarfile
+import sys
 from pathlib import Path
 
 import requests
 from tqdm.auto import tqdm
 
-from scipy.io import loadmat as scipy_loadmat
-from numpy import ndarray
-
-from torch.utils.data import Dataset
 from torch import randn, Tensor, stack, zeros_like
 from torch.nn import Module
+from torchvision.transforms.functional import crop as torchvision_crop
 
-from deepinv.utils.plotting import rescale_img
+from deepinv.datasets.base import ImageDataset
+from deepinv.utils import normalize_signal, get_cache_home
+from deepinv.utils.io import DownloadError
 
 
 def check_path_is_a_folder(folder_path: str) -> bool:
@@ -53,79 +53,114 @@ def calculate_md5_for_folder(folder_path: str) -> str:
 
 
 def download_archive(
-    url: str, save_path: Union[str, Path], extract: bool = False
+    url: str, save_path: str | Path, extract: bool = False, force_download: bool = False
 ) -> None:
     """Download archive (zipball or tarball) from the Internet.
 
     :param str url: URL of archive.
     :param str, pathlib.Path save_path: path where file should be saved.
-    :param bool extract: if ``True``, attempt to extract zipfile or tarball into parent dir.
+    :param bool extract: if ``True``, attempt to extract zipfile, tarball or RAR archive into parent dir.
+        Extracting RAR archives requires `rarfile`, install it with ``pip install rarfile``.
+    :param bool force_download: if ``True``, download the archive even if it already exists.
     """
-    # Ensure the directory containing `save_path`` exists
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    save_path = Path(save_path)
+    if not force_download and save_path.exists() and save_path.stat().st_size > 0:
+        print(f"File already downloaded: {save_path}. Skipping...", file=sys.stderr)
+    else:
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
 
-    # `stream=True` to avoid loading in memory an entire file, instead get a chunk
-    # useful when downloading huge file
-    response = requests.get(url, stream=True)
-    file_size = int(response.headers.get("Content-Length", 0))
-    # use tqdm progress bar to follow progress on downloading archive
-    with tqdm.wrapattr(response.raw, "read", total=file_size) as r_raw:
-        with open(save_path, "wb") as file:
-            # shutil.copyfileobj doesn't require the whole file in memory before writing in a file
-            # https://requests.readthedocs.io/en/latest/user/quickstart/#raw-response-content
-            shutil.copyfileobj(r_raw, file)
-    del response
+        # `stream=True` to avoid loading in memory an entire file, instead get a chunk
+        # useful when downloading huge file.
+        # ``timeout=(connect, read)``: 10 s to connect, 60 s between chunks.
+        # See https://requests.readthedocs.io/en/latest/user/advanced/#timeouts
+        try:
+            response = requests.get(url, stream=True, timeout=(10, 60))
+            response.raise_for_status()
+            file_size = int(response.headers.get("Content-Length", 0))
 
-    if extract:
-        if Path(save_path).suffix == ".zip":
-            extract_zipfile(save_path, Path(save_path).parent)
-        elif Path(save_path).suffix == ".tar":
-            extract_tarball(save_path, Path(save_path).parent)
+            with tqdm.wrapattr(response.raw, "read", total=file_size) as r_raw:
+                with open(save_path, "wb") as file:
+                    # shutil.copyfileobj doesn't require the whole file in memory before writing in a file
+                    # https://requests.readthedocs.io/en/latest/user/quickstart/#raw-response-content
+                    shutil.copyfileobj(r_raw, file)
+            del response
+        except requests.exceptions.RequestException as exc:
+            raise DownloadError(f"Failed to download archive {url}: {exc}") from exc
+
+        if extract:  # pragma: no cover
+            if Path(save_path).suffix == ".zip":
+                extract_zipfile(save_path, Path(save_path).parent)
+            elif Path(save_path).suffix == ".tar":
+                extract_tarball(save_path, Path(save_path).parent)
+            elif Path(save_path).suffix == ".rar":
+                extract_rarfile(save_path, Path(save_path).parent)
 
 
-def extract_zipfile(file_path: Union[str, Path], extract_dir: Union[str, Path]) -> None:
+def extract_zipfile(
+    file_path: str | Path, extract_dir: str | Path, password: str | None = None
+) -> None:
     """Extract a local zip file."""
     # Open the zip file
     with zipfile.ZipFile(file_path, "r") as zip_ref:
+        pwd = password.encode() if password is not None else None
         # Progress bar on the total number of files to be extracted
-        # Since files may be very huge or very small, the extraction time vary per file
-        # Thus the progress bar will not move linearly with time
+        # Since file size may be variable, the extraction time varies per file
         for file_to_be_extracted in tqdm(zip_ref.infolist(), desc="Extracting"):
-            zip_ref.extract(file_to_be_extracted, extract_dir)
+            zip_ref.extract(file_to_be_extracted, extract_dir, pwd=pwd)
 
 
-def extract_tarball(file_path: Union[str, Path], extract_dir: Union[str, Path]) -> None:
+def extract_tarball(file_path: str | Path, extract_dir: str | Path) -> None:
     """Extract a local tarball regardless of the compression algorithm used."""
     # Open the tar file
     with tarfile.open(file_path, "r:*") as tar_ref:
         # Progress bar on the total number of files to be extracted
-        # Since files may be very huge or very small, the extraction time vary per file
-        # Thus the progress bar will not move linearly with time
+        # Since file size may be variable, the extraction time varies per file
         for file_to_be_extracted in tqdm(tar_ref.getmembers(), desc="Extracting"):
             tar_ref.extract(file_to_be_extracted, extract_dir)
 
 
-def loadmat(fname: str, mat73: bool = False) -> Dict[str, ndarray]:
-    """Load MATLAB array from file.
+def extract_rarfile(file_path: str | Path, extract_dir: str | Path) -> None:
+    """Extract a local RAR archive.
 
-    :param str fname: filename to load
-    :param bool mat73: if file is MATLAB 7.3 or above, load with ``mat73``. Requires
-        ``mat73``, install with ``pip install mat73``.
-    :return: dict with str keys and array values.
+    Requires `rarfile`, install it with ``pip install rarfile``. Note that
+    `rarfile` itself relies on an external ``unrar`` or ``bsdtar`` command-line
+    tool being available on the system.
     """
-    if mat73:
-        try:
-            from mat73 import loadmat as loadmat73
+    try:
+        import rarfile
+    except ImportError:  # pragma: no cover
+        raise ImportError(
+            "Extracting RAR archives requires rarfile, which is not installed. "
+            "Please install it with `pip install rarfile`. Note that rarfile also "
+            "requires the `unrar` or `bsdtar` command-line tool to be installed."
+        )
 
-            return loadmat73(fname)
-        except ImportError:
-            raise ImportError("mat73 is required, install with 'pip install mat73'.")
-        except TypeError:
-            pass
-    return scipy_loadmat(fname)
+    with rarfile.RarFile(file_path) as rar_ref:
+        for file_to_be_extracted in tqdm(rar_ref.infolist(), desc="Extracting"):
+            rar_ref.extract(file_to_be_extracted, extract_dir)
 
 
-class PlaceholderDataset(Dataset):
+def resolve_root(root: str | Path | None, dataset_name: str = None) -> Path:
+    """Resolve the root directory for a dataset.
+
+    If root is None, it defaults to the global cache directory defined by
+    `get_cache_home()` under a subdirectory named `dataset_name`.
+    Otherwise, it returns the provided root as a Path.
+
+    :param str, pathlib.Path, None root: directory of the dataset.
+    :param str dataset_name: name of the dataset.
+    :return: pathlib Path for the dataset root.
+    """
+    if root is None:
+        return (
+            get_cache_home() / "datasets" / dataset_name
+            if dataset_name is not None
+            else get_cache_home() / "datasets"
+        )
+    return Path(root)
+
+
+class PlaceholderDataset(ImageDataset):
     """
     A placeholder dataset for test purposes.
 
@@ -164,7 +199,7 @@ class Rescale(Module):
 
         :param torch.Tensor x: image tensor of shape (..., H, W)
         """
-        return rescale_img(x.unsqueeze(0), rescale_mode=self.rescale_mode).squeeze(0)
+        return normalize_signal(x.unsqueeze(0), mode=self.rescale_mode).squeeze(0)
 
 
 class ToComplex(Module):
@@ -180,3 +215,28 @@ class ToComplex(Module):
         :param torch.Tensor x: image tensor of shape (..., H, W)
         """
         return stack([x, zeros_like(x)], dim=-3)
+
+
+class Crop(Module):
+    """Torchvision-style transform to take crop in corner or any arbitrary place.
+
+    Expects tensor of shape (..., H, W).
+
+    :param int, tuple size: if int or tuple of ints of length 2, crop in top left corner with size specified by tuple or square of size specified by int.
+        If tuple of length 4, pass as (top, left, height, width) to torchvision crop function.
+    """
+
+    def __init__(self, size: int | tuple):
+        super().__init__()
+        if isinstance(size, int):
+            self.size = (0, 0, size, size)
+        elif isinstance(size, (tuple, list)):
+            if len(size) == 2:
+                self.size = (0, 0, *size)
+            elif len(size) == 4:
+                self.size = size
+            else:
+                raise ValueError("size must be int or tuple of ints of size 2 or 4.")
+
+    def forward(self, x: Tensor):
+        return torchvision_crop(x, *self.size)

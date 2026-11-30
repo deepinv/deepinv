@@ -1,23 +1,16 @@
 from typing import Any, Callable
 import os
-
-import torch
+from PIL import Image
 
 from deepinv.datasets.utils import calculate_md5
-
-error_import = None
-try:
-    from datasets import load_dataset as load_dataset_hf, load_from_disk
-except:
-    error_import = ImportError(
-        "datasets is not available. Please install the datasets package with `pip install datasets`."
-    )
+from deepinv.datasets.base import ImageDataset
+from .utils import resolve_root
 
 
-class CBSD68(torch.utils.data.Dataset):
-    """Dataset for `CBSBD68 <https://paperswithcode.com/dataset/cbsd68>`_.
+class CBSD68(ImageDataset):
+    """Dataset for `CBSD68 <https://paperswithcode.com/dataset/cbsd68>`_.
 
-    Color BSD68 dataset for image restoration benchmarks is part of The Berkeley Segmentation Dataset and Benchmark.
+    Color BSD68 dataset for image restoration benchmarks is part of The Berkeley Segmentation Dataset and Benchmark from :footcite:t:`martin2001database`.
     It is used for measuring image restoration algorithms performance. It contains 68 images.
 
 
@@ -27,14 +20,21 @@ class CBSD68(torch.utils.data.Dataset):
                        -- dataset_info.json
                        -- state.json
 
-    This dataset wraps the huggingface version of the dataset.
+    This dataset wraps the HuggingFace version of the dataset.
     HF source : https://huggingface.co/datasets/deepinv/CBSD68
+
+    .. note::
+
+        Using the CBSD68 dataset requires the `datasets` library. It can be installed via `pip install datasets`.
 
     :param str root: Root directory of dataset. Directory path from where we load and save the dataset.
     :param bool download: If ``True``, downloads the dataset from the internet and puts it in root directory.
         If dataset is already downloaded, it is not downloaded again. Default at False.
     :param Callable transform: (optional) A function/transform that takes in a PIL image
         and returns a transformed version. E.g, ``torchvision.transforms.RandomCrop``
+    :param bool rotate: If set to ``True`` images are rotated to have all the same orientation. This can be important to use a torch dataloader.
+        Default at False.
+    :param bool use_dict_output: whether to return output as a dict with key ``"x"`` instead of an image (default ``False``).
 
     |sep|
 
@@ -44,13 +44,17 @@ class CBSD68(torch.utils.data.Dataset):
 
         >>> import shutil
         >>> from deepinv.datasets import CBSD68
-        >>> dataset = CBSD68(root="CBSB68", download=True)  # download raw data at root and load dataset
+        >>> dataset = CBSD68(root="CBSD68", download=True)  # download raw data at root and load dataset
         Dataset has been successfully downloaded.
         >>> print(dataset.check_dataset_exists())                # check that raw data has been downloaded correctly
         True
         >>> print(len(dataset))                                  # check that we have 68 images
         68
-        >>> shutil.rmtree("CBSB68")                         # remove raw data from disk
+        >>> shutil.rmtree("CBSD68")                         # remove raw data from disk
+
+    .. note::
+
+        This class requires the ``datasets`` package to be installed. Install with ``pip install datasets``.
 
     """
 
@@ -59,15 +63,23 @@ class CBSD68(torch.utils.data.Dataset):
 
     def __init__(
         self,
-        root: str,
+        root: str = None,
         download: bool = False,
         transform: Callable = None,
+        rotate=False,
+        use_dict_output: bool = False,
     ) -> None:
-        if error_import is not None and isinstance(error_import, ImportError):
-            raise error_import
+        super().__init__(use_dict_output=use_dict_output)
+        try:
+            from datasets import load_dataset as load_dataset_hf, load_from_disk
+        except ImportError:  # pragma: no cover
+            raise ImportError(
+                "The library 'datasets' is required to for the CBSD68 dataset. Install it using pip install datasets"
+            )
 
-        self.root = root
+        self.root = resolve_root(root, "CBSD68")
         self.transform = transform
+        self.rotate = rotate
 
         # download dataset, we check first that dataset isn't already downloaded
         if not self.check_dataset_exists():
@@ -101,9 +113,15 @@ class CBSD68(torch.utils.data.Dataset):
         # PIL Image
         img = self.hf_dataset[idx]["png"]
 
+        if self.rotate:
+            width, height = img.size
+            if width > height:
+                img = img.transpose(Image.ROTATE_90)
+
         if self.transform is not None:
             img = self.transform(img)
-        return img
+
+        return {"x": img} if self.use_dict_output else img
 
     def check_dataset_exists(self) -> bool:
         """Verify that the HuggingFace dataset folder exists and contains the raw data file.

@@ -1,7 +1,10 @@
-from typing import Any, Callable, Optional, Union, List, Dict, Tuple
+from __future__ import annotations
+from typing import Any, Callable
 from pathlib import Path
 import os
+
 from natsort import natsorted
+
 from tqdm import tqdm
 from warnings import warn
 
@@ -12,16 +15,17 @@ import torch
 import torch.nn.functional as F
 
 from deepinv.datasets.fastmri import FastMRISliceDataset, MRISliceTransform
-from deepinv.datasets.utils import loadmat
-from deepinv.physics.mri import MRIMixin
+from deepinv.utils.io import load_mat
+from deepinv.utils.mixins import MRIMixin
 from deepinv.physics.generator.mri import BaseMaskGenerator
 from deepinv.physics.noise import NoiseModel
+from .utils import resolve_root
 
 
 class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
     """CMRxRecon dynamic MRI dataset.
 
-    Wrapper for dynamic 2D+t MRI dataset from the `CMRxRecon 2023 challenge <https://cmrxrecon.github.io/>`_.
+    Wrapper for dynamic 2D+t MRI dataset from the `CMRxRecon 2023 challenge <https://cmrxrecon.github.io/>`_ :footcite:p:`wang2024cmrxrecon`.
 
     The dataset returns sequences of long axis (`lax`) views and short axis (`sax`) slices along with 2D+t acceleration masks.
 
@@ -41,7 +45,7 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
     .. note::
 
         The data returned is directly compatible with :class:`deepinv.physics.DynamicMRI`.
-        See :ref:`sphx_glr_auto_examples_basics_demo_tour_mri.py` for example using this dataset.
+        See :ref:`sphx_glr_auto_examples_physics_demo_mri_tour.py` for example using this dataset.
 
     We provide one single downloadable demo sample, see example below on how to use this.
     Otherwise, download the full dataset from the `challenge website <https://cmrxrecon.github.io/>`_.
@@ -62,14 +66,14 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
     Example:
 
     >>> from deepinv.datasets import CMRxReconSliceDataset, download_archive
-    >>> from deepinv.utils import get_image_url, get_data_home
+    >>> from deepinv.utils import get_image_url, get_cache_home
     >>> from torch.utils.data import DataLoader
     >>> download_archive(
     ...     get_image_url("CMRxRecon.zip"),
-    ...     get_data_home() / "CMRxRecon.zip",
+    ...     get_cache_home() / "CMRxRecon.zip",
     ...     extract=True,
     ... )
-    >>> dataset = CMRxReconSliceDataset(get_data_home() / "CMRxRecon")
+    >>> dataset = CMRxReconSliceDataset(get_cache_home() / "CMRxRecon")
     >>> x, y, params = next(iter(DataLoader(dataset)))
     >>> x.shape # (B, C, T, H, W)
     torch.Size([1, 2, 12, 512, 256])
@@ -92,24 +96,25 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
     :param Callable transform: optional transform to apply to the target image sequences before padding or physics is applied.
     :param tuple pad_size: tuple of 2 ints (W, H) for all images to be padded to, if ``None``, no padding.
     :param deepinv.physics.NoiseModel noise_model: optional noise model to apply to unpadded kspace.
+    :param bool use_dict_output: whether to return output as dict with keys "x", "y", "params" instead of tuple (default `False`).
     """
 
     def __init__(
         self,
-        root: Union[str, Path],
-        data_dir: Union[str, Path] = "SingleCoil/Cine/TrainingSet/FullSample",
+        root: str | Path = None,
+        data_dir: str | Path = "SingleCoil/Cine/TrainingSet/FullSample",
         load_metadata_from_cache: bool = False,
         save_metadata_to_cache: bool = False,
-        metadata_cache_file: Union[str, Path] = "dataset_cache.pkl",
+        metadata_cache_file: str | Path = "dataset_cache.pkl",
         apply_mask: bool = True,
-        mask_dir: Union[str, Path] = "SingleCoil/Cine/TrainingSet/AccFactor04",
-        mask_generator: Optional[BaseMaskGenerator] = None,
-        transform: Optional[Callable] = None,
-        pad_size: Tuple[int, int] = (512, 256),
+        mask_dir: str | Path = "SingleCoil/Cine/TrainingSet/AccFactor04",
+        mask_generator: BaseMaskGenerator | None = None,
+        transform: Callable | None = None,
+        pad_size: tuple[int, int] = (512, 256),
         noise_model: NoiseModel = None,
+        use_dict_output: bool = False,
     ):
-
-        self.root = Path(root)
+        self.root = resolve_root(root, "CMRxReconSlice")
         self.data_dir = data_dir
         self.mask_dir = mask_dir
         self.transform = transform
@@ -160,15 +165,23 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
 
             self.samples = samples
 
-    def _loadmat(self, fname: Union[str, Path, os.PathLike]) -> ndarray:
+        self.use_dict_output = use_dict_output
+        if not self.use_dict_output:
+            warn(
+                "The tuple format for dataset outputs is deprecated and will be removed in a future version."
+                "It is recommended to set `use_dict_output=True` for better readability and flexibility in returned outputs."
+                "The default is currently `False` for backward compatibility, but will be switched to `True` in a future version.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
+    def _loadmat(self, fname: str | Path | os.PathLike) -> ndarray:
         """Load matrix from MATLAB 7.3 file and parse headers."""
         return next(
-            v for k, v in loadmat(fname, mat73=True).items() if not k.startswith("__")
+            v for k, v in load_mat(fname, mat73=True).items() if not k.startswith("__")
         )
 
-    def _retrieve_metadata(
-        self, fname: Union[str, Path, os.PathLike]
-    ) -> Dict[str, Any]:
+    def _retrieve_metadata(self, fname: str | Path | os.PathLike) -> dict[str, Any]:
         """Open file and retrieve metadata
 
         Metadata includes width, height, slices, coils (if multicoil) and timeframes.
@@ -190,8 +203,8 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
             else {}
         )
 
-    def __getitem__(self, i: int) -> Tuple[Tensor, Tensor, Dict[str, Tensor]]:
-        """Get ith data sampe.
+    def __getitem__(self, i: int) -> tuple[Tensor, Tensor, dict[str, Tensor]]:
+        """Get ith data sample.
 
         :param int i: dataset index to get
         :return: tuple of ground truth ``x``, measurement ``y`` and params dict containing mask ``{'mask': mask}``
@@ -210,7 +223,7 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
         kspace = kspace.moveaxis(-1, 1)  # shape CTWH
         target = None
 
-        # The following is akin to :class:`deepinv.datasets.fastmri.MRISliceTransform` and will be moved
+        # TODO The following is akin to :class:`deepinv.datasets.fastmri.MRISliceTransform` and will be moved
         # to a separate CMRxReconTransform in future.
 
         # Load mask
@@ -244,13 +257,14 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
 
         # Pad
         if self.pad_size is not None:
-            w, h = (self.pad_size[0] - target.shape[-2]), (
-                self.pad_size[1] - target.shape[-1]
+            w, h = (
+                (self.pad_size[0] - target.shape[-2]),
+                (self.pad_size[1] - target.shape[-1]),
             )
             target = F.pad(target, (h // 2, h // 2, w // 2, w // 2))
             mask = F.pad(mask, (h // 2, h // 2, w // 2, w // 2))
 
-        # Normalise
+        # Normalize
         target = (target - target.mean()) / (target.std() + 1e-11)
 
         kspace = self.im_to_kspace(target.unsqueeze(0)).squeeze(0)
@@ -260,6 +274,17 @@ class CMRxReconSliceDataset(FastMRISliceDataset, MRIMixin):
 
         if self.apply_mask:
             kspace = kspace * mask + 0.0
-            return target, kspace, {"mask": mask.float()}
+            params = {"mask": mask.float()}
         else:
-            return target, kspace
+            params = None
+
+        if self.use_dict_output:
+            out = {"x": target, "y": kspace.float()}
+            if params is not None:
+                out["params"] = params
+            return out
+
+        if params is not None:
+            return target, kspace.float(), params
+
+        return target, kspace.float()

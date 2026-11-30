@@ -1,18 +1,21 @@
-from typing import Any, Callable
+from typing import Callable
 import os
-
-from PIL import Image
-import torch
 
 from deepinv.datasets.utils import (
     calculate_md5_for_folder,
     download_archive,
     extract_zipfile,
 )
+from deepinv.datasets.base import ImageFolder
+
+from types import MappingProxyType
+from .utils import resolve_root
 
 
-class Flickr2kHR(torch.utils.data.Dataset):
+class Flickr2kHR(ImageFolder):
     """Dataset for `Flickr2K <https://github.com/limbee/NTIRE2017>`_.
+
+    The Flickr2k dataset introduced by :footcite:t:`agustsson2017ntire` contains 2650 2K images.
 
     **Raw data file structure:** ::
 
@@ -22,7 +25,7 @@ class Flickr2kHR(torch.utils.data.Dataset):
                    |
                    -- Flickr2K.zip
 
-    | Partial raw dataset source (only HR images) : https://huggingface.co/datasets/goodfellowliu/Flickr2K/resolve/main/Flickr2K.zip
+    | Partial raw dataset source (only HR images) : https://huggingface.co/datasets/yangtao9009/Flickr2K/resolve/main/Flickr2K.zip
     | Full raw dataset source (HR and LR images) : https://cv.snu.ac.kr/research/EDSR/Flickr2K.tar
 
     :param str root: Root directory of dataset. Directory path from where we load and save the dataset.
@@ -30,6 +33,7 @@ class Flickr2kHR(torch.utils.data.Dataset):
         If dataset is already downloaded, it is not downloaded again. Default at False.
     :param Callable transform:: (optional)  A function/transform that takes in a PIL image
         and returns a transformed version. E.g, ``torchvision.transforms.RandomCrop``
+    :param bool use_dict_output: whether to return output as dict with keys "x", "y", "params" instead of tuple (default `False`).
 
     |sep|
 
@@ -45,23 +49,27 @@ class Flickr2kHR(torch.utils.data.Dataset):
 
     """
 
-    archive_urls = {
-        "Flickr2K.zip": "https://huggingface.co/datasets/goodfellowliu/Flickr2K/resolve/main/Flickr2K.zip",
-    }
+    _archive_urls = MappingProxyType(
+        {
+            "Flickr2K.zip": "https://huggingface.co/datasets/yangtao9009/Flickr2K/resolve/main/Flickr2K.zip",
+        }
+    )
 
     # for integrity of downloaded data
-    checksums = {
-        "Flickr2K": "21fc3b64443fba44d6f0ad8a8c171b1e",
-    }
+    _checksums = MappingProxyType(
+        {
+            "Flickr2K": "21fc3b64443fba44d6f0ad8a8c171b1e",
+        }
+    )
 
     def __init__(
         self,
-        root: str,
+        root: str = None,
         download: bool = False,
         transform: Callable = None,
+        use_dict_output: bool = False,
     ) -> None:
-        self.root = root
-        self.transform = transform
+        self.root = resolve_root(root)
         self.img_dir = os.path.join(self.root, "Flickr2K")
 
         # download dataset, we check first that dataset isn't already downloaded
@@ -74,7 +82,7 @@ class Flickr2kHR(torch.utils.data.Dataset):
                         f"The image folder already exists, thus the download is aborted. Please set `download=False` OR remove `{self.img_dir}`."
                     )
 
-                for filename, url in self.archive_urls.items():
+                for filename, url in self._archive_urls.items():
                     # download zip file from the Internet and save it locally
                     download_archive(
                         url=url,
@@ -82,7 +90,12 @@ class Flickr2kHR(torch.utils.data.Dataset):
                     )
                     # extract local zip file
                     extract_zipfile(os.path.join(self.root, filename), self.root)
-
+                    hr_folder = os.path.join(self.root, "Flickr2k")
+                    if os.path.exists(hr_folder):
+                        for i in range(1, 2651):
+                            f_name = "000000"[: -len(str(i))] + str(i) + ".txt"
+                            if os.path.exists(f_name):  # pragma: no cover
+                                os.remove(os.path.join(f_name))
                     if self.check_dataset_exists():
                         print("Dataset has been successfully downloaded.")
                     else:
@@ -93,19 +106,9 @@ class Flickr2kHR(torch.utils.data.Dataset):
                     f"Dataset not found at `{self.root}`. Please set `root` correctly (currently `root={self.root}`) OR set `download=True` (currently `download={download}`)."
                 )
 
-        self.img_list = sorted(os.listdir(self.img_dir))
-
-    def __len__(self) -> int:
-        return len(self.img_list)
-
-    def __getitem__(self, idx: int) -> Any:
-        img_path = os.path.join(self.img_dir, self.img_list[idx])
-        # PIL Image
-        img = Image.open(img_path)
-
-        if self.transform is not None:
-            img = self.transform(img)
-        return img
+        super().__init__(
+            self.img_dir, transform=transform, use_dict_output=use_dict_output
+        )
 
     def check_dataset_exists(self) -> bool:
         """Verify that the image folders exist and contain all the images.
@@ -123,5 +126,5 @@ class Flickr2kHR(torch.utils.data.Dataset):
             return False
         return all(
             calculate_md5_for_folder(os.path.join(self.root, folder_name)) == checksum
-            for folder_name, checksum in self.checksums.items()
+            for folder_name, checksum in self._checksums.items()
         )

@@ -24,6 +24,7 @@ Simple transforms
    :nosignatures:
 
     deepinv.transform.Rotate
+    deepinv.transform.RotateViaShear
     deepinv.transform.Shift
     deepinv.transform.Scale
     deepinv.transform.Reflect
@@ -43,6 +44,7 @@ Advanced transforms
     deepinv.transform.projective.Affine
     deepinv.transform.projective.PanTiltRotate
     deepinv.transform.CPABDiffeomorphism
+    deepinv.transform.rotate_via_shear
 
 Video transforms
 ----------------

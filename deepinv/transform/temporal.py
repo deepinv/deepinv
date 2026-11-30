@@ -1,4 +1,5 @@
-from typing import Union, Iterable
+from __future__ import annotations
+from typing import Iterable
 import torch
 from deepinv.transform.base import Transform, TransformParam
 
@@ -20,7 +21,10 @@ class ShiftTime(Transform):
         super().__init__(*args, **kwargs)
         self.flatten_video_input = False
         self.padding = padding
-        assert self.padding in ("reflect", "wrap"), "padding must be reflect or wrap."
+        if padding not in ("reflect", "wrap"):  # pragma: no cover
+            raise ValueError(
+                f"padding must be one of ('reflect', 'wrap'), got {padding}"
+            )
 
     def roll_reflect_1d(self, x: torch.Tensor, by: int = 0, dim: int = 0):
         """Roll in one dimension with reflect padding.
@@ -59,7 +63,7 @@ class ShiftTime(Transform):
     def _transform(
         self,
         x: torch.Tensor,
-        amounts: Union[torch.Tensor, Iterable, TransformParam] = [],
+        amounts: torch.Tensor | Iterable | TransformParam = tuple(),
         **kwargs,
     ) -> torch.Tensor:
         roll = torch.roll if self.padding == "wrap" else self.roll_reflect_1d

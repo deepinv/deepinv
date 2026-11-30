@@ -2,9 +2,11 @@
 Vanilla PnP for computed tomography (CT).
 ====================================================================================================
 
-This example shows how to use a standart PnP algorithm with DnCNN denoiser for computed tomography.
+This example shows how to use a standard PnP algorithm with DnCNN denoiser for computed tomography.
 
 """
+
+# sphinx_gallery_tags = ["Tomography"]
 
 import deepinv as dinv
 from pathlib import Path
@@ -12,8 +14,8 @@ import torch
 from deepinv.models import DnCNN
 from deepinv.optim.data_fidelity import L2
 from deepinv.optim.prior import PnP
-from deepinv.optim.optimizers import optim_builder
-from deepinv.utils.demo import load_example
+from deepinv.optim.optimizers import PGD
+from deepinv.utils import load_example
 from deepinv.utils.plotting import plot, plot_curves
 
 # %%
@@ -29,7 +31,7 @@ RESULTS_DIR = BASE_DIR / "results"
 
 # Set the global random seed from pytorch to ensure reproducibility of the example.
 torch.manual_seed(0)
-device = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
+device = dinv.utils.get_device()
 # Set up the variable to fetch dataset and operators.
 method = "PnP"
 img_size = 32
@@ -51,20 +53,19 @@ operation = "tomography"
 
 
 noise_level_img = 0.03  # Gaussian Noise standard deviation for the degradation
-angles = 100
+angles = 50
 n_channels = 1  # 3 for color images, 1 for gray-scale images
 physics = dinv.physics.Tomography(
     img_width=img_size,
     angles=angles,
-    circle=False,
+    normalize=True,
     device=device,
     noise_model=dinv.physics.GaussianNoise(sigma=noise_level_img),
 )
 
-PI = 4 * torch.ones(1).atan()
-SCALING = (PI / (2 * angles)).to(device)  # approximate operator norm of A^T A
+scaling = torch.pi / (2 * angles)  # approximate operator norm of A^T A
 
-# Use parallel dataloader if using a GPU to fasten training,
+# Use parallel dataloader if using a GPU to speed up training,
 # otherwise, as all computes are on CPU, use synchronous data loading.
 num_workers = 4 if torch.cuda.is_available() else 0
 
@@ -76,12 +77,13 @@ num_workers = 4 if torch.cuda.is_available() else 0
 # The algorithm alternates between a denoising step and a gradient descent step.
 # The denoising step is performed by a DNCNN pretrained denoiser :class:`deepinv.models.DnCNN`.
 #
-# Set up the PnP algorithm parameters : the ``stepsize``, ``g_param`` the noise level of the denoiser.
+# Set up the PnP algorithm parameters : the ``stepsize``, ``sigma_denoiser`` the noise level of the denoiser.
 # Attention: The choice of the stepsize is crucial as it also defines the amount of regularization.  Indeed, the regularization parameter ``lambda`` is implicitly defined by the stepsize.
 # Both the stepsize and the noise level of the denoiser control the regularization power and should be tuned to the specific problem.
 # The following parameters have been chosen manually.
-params_algo = {"stepsize": 0.01 * SCALING, "g_param": noise_level_img}
-max_iter = 100
+stepsize = 15 * scaling
+sigma_denoiser = 0.01
+max_iter = 200
 early_stop = True
 
 # Select the data fidelity term
@@ -102,17 +104,18 @@ plot_convergence_metrics = True  # compute performance and convergence metrics a
 
 # instantiate the algorithm class to solve the IP problem.
 # initialize with the rescaled adjoint such that the initialization lives already at the correct scale
-model = optim_builder(
-    iteration="PGD",
-    prior=prior,
+init = lambda y, physics: physics.A_adjoint(y) * scaling
+
+# define the model
+model = PGD(
     data_fidelity=data_fidelity,
+    prior=prior,
+    stepsize=stepsize,
+    sigma_denoiser=sigma_denoiser,
     early_stop=early_stop,
     max_iter=max_iter,
     verbose=verbose,
-    params_algo=params_algo,
-    custom_init=lambda y, physics: {
-        "est": (physics.A_adjoint(y) * SCALING, physics.A_adjoint(y) * SCALING)
-    },
+    custom_init=init,
 )
 
 # Set the model to evaluation mode. We do not require training here.
@@ -128,7 +131,7 @@ model.eval()
 
 y = physics(x)
 x_lin = (
-    physics.A_adjoint(y) * SCALING
+    physics.A_adjoint(y) * scaling
 )  # rescaled linear reconstruction with the adjoint operator
 
 # run the model on the problem.

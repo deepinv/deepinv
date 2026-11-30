@@ -1,4 +1,5 @@
 import torch
+import warnings
 
 
 class TensorList:
@@ -21,7 +22,12 @@ class TensorList:
         else:
             raise TypeError("x must be a list of torch.Tensor or a single torch.Tensor")
 
-        self.shape = [xi.shape for xi in self.x]
+    @property
+    def shape(self):
+        """
+        Returns a list of the Tensor shapes.
+        """
+        return [xi.shape for xi in self.x]
 
     def __repr__(self):
         return f"TensorList({self.x})"
@@ -49,6 +55,30 @@ class TensorList:
         Moves the TensorList to the cpu.
         """
         return TensorList([xi.cpu() for xi in self.x])
+
+    def abs(self):
+        r"""
+        Returns a TensorList with the absolute value of each tensor.
+        """
+        return TensorList([xi.abs() for xi in self.x])
+
+    def clamp(self, min=None, max=None):
+        r"""
+        Returns a TensorList with each tensor clamped between ``min`` and ``max``.
+        """
+        return TensorList([xi.clamp(min=min, max=max) for xi in self.x])
+
+    def clip(self, min=None, max=None):
+        r"""
+        Alias for :meth:`clamp`.
+        """
+        return self.clamp(min=min, max=max)
+
+    def max(self):
+        r"""
+        Returns a TensorList with the maximum value of each tensor.
+        """
+        return TensorList([xi.max() for xi in self.x])
 
     def numpy(self):
         r"""
@@ -118,7 +148,9 @@ class TensorList:
         if not isinstance(other, list) and not isinstance(other, TensorList):
             return TensorList([xi + other for xi in self.x])
         else:
-            return TensorList([xi + otheri for xi, otheri in zip(self.x, other)])
+            return TensorList(
+                [xi + otheri for xi, otheri in zip(self.x, other, strict=True)]
+            )
 
     def __mul__(self, other):
         r"""
@@ -129,7 +161,9 @@ class TensorList:
         if not isinstance(other, list) and not isinstance(other, TensorList):
             return TensorList([xi * other for xi in self.x])
         else:
-            return TensorList([xi * otheri for xi, otheri in zip(self.x, other)])
+            return TensorList(
+                [xi * otheri for xi, otheri in zip(self.x, other, strict=True)]
+            )
 
     def __rmul__(self, other):
         r"""
@@ -140,7 +174,9 @@ class TensorList:
         if not isinstance(other, list) and not isinstance(other, TensorList):
             return TensorList([xi * other for xi in self.x])
         else:
-            return TensorList([xi * otheri for xi, otheri in zip(self.x, other)])
+            return TensorList(
+                [xi * otheri for xi, otheri in zip(self.x, other, strict=True)]
+            )
 
     def __truediv__(self, other):
         r"""
@@ -151,7 +187,9 @@ class TensorList:
         if not isinstance(other, list) and not isinstance(other, TensorList):
             return TensorList([xi / other for xi in self.x])
         else:
-            return TensorList([xi / otheri for xi, otheri in zip(self.x, other)])
+            return TensorList(
+                [xi / otheri for xi, otheri in zip(self.x, other, strict=True)]
+            )
 
     def __neg__(self):
         r"""
@@ -163,13 +201,15 @@ class TensorList:
     def __sub__(self, other):
         r"""
 
-        Substract two TensorLists. The sizes of the tensor lists must match.
+        Subtract two TensorLists. The sizes of the tensor lists must match.
 
         """
         if not isinstance(other, list) and not isinstance(other, TensorList):
             return TensorList([xi - other for xi in self.x])
         else:
-            return TensorList([xi - otheri for xi, otheri in zip(self.x, other)])
+            return TensorList(
+                [xi - otheri for xi, otheri in zip(self.x, other, strict=True)]
+            )
 
     def conj(self):
         r"""
@@ -203,6 +243,14 @@ class TensorList:
         """
         return any([xi.any() for xi in self.x])
 
+    def any(self):
+        r"""
+
+        Returns True if any of the elements of the TensorList is True.
+
+        """
+        return self.__any__()
+
     def __all__(self):
         r"""
 
@@ -210,6 +258,12 @@ class TensorList:
 
         """
         return all([xi.all() for xi in self.x])
+
+    def all(self):
+        """
+        Returns True if all the elements of the TensorList are True.
+        """
+        return self.__all__()
 
     def __gt__(self, other):
         r"""
@@ -230,10 +284,36 @@ class TensorList:
         return TensorList([xi < other for xi in self.x])
 
     def squeeze(self, dim=None):
-        return TensorList([xi.squeeze(dim=dim) for xi in self.x])
+        # NOTE: It is not possible to rely on Tensor.squeeze(dim=None) as it
+        # fails so we use a kwargs dictionary with the parameter dim if it is
+        # provided.
+        kwargs = {}
+        if dim is not None:
+            kwargs["dim"] = dim
+        return TensorList([xi.squeeze(**kwargs) for xi in self.x])
 
-    def unsqueeze(self, dim=None):
+    def unsqueeze(self, dim):
         return TensorList([xi.unsqueeze(dim=dim) for xi in self.x])
+
+    @property
+    def device(self):
+        if len(set([_x.device for _x in self.x])) > 1:
+            warnings.warn(
+                "The tensors in the TensorList are not in the same device! Returning the device of the first tensor."
+            )
+        return self.x[0].device
+
+    def isnan(self):
+        """
+        Returns a TensorList of booleans where each tensor indicates the NaN positions.
+        """
+        return TensorList([torch.isnan(xi) for xi in self.x])
+
+    def numel(self):
+        """
+        Returns the total number of elements in the TensorList.
+        """
+        return sum([xi.numel() for xi in self.x])
 
 
 def randn_like(x):
@@ -269,16 +349,30 @@ def zeros_like(x):
         return TensorList([torch.zeros_like(xi) for xi in x])
 
 
-def dirac(shape):
+def dirac(shape, device="cpu"):
     r"""
-    Returns a :class:`torch.Tensor` with a Dirac delta at the center.
+    Returns a :class:`torch.Tensor` with a Dirac delta in 2D at the center.
 
     :param tuple shape: shape of the output tensor.
+    :param str device: device of the output tensor.
     """
-    out = torch.zeros(shape)
+    out = torch.zeros(shape, device=device)
     center = tuple([s // 2 for s in shape[-2:]])
     slices = [slice(None)] * (len(shape) - 2) + list(center)
-    out[slices] = 1
+    out[tuple(slices)] = 1
+    return out
+
+
+def dirac_comb(shape, step, device="cpu"):
+    r"""
+    Returns a :class:`torch.Tensor` with a Dirac comb in 2D (impulse train) at the given step.
+
+    :param tuple shape: shape of the output tensor.
+    :param int step: step of the Dirac comb.
+    :param str device: device of the output tensor.
+    """
+    out = torch.zeros(shape, device=device)
+    out[..., ::step, ::step] = 1
     return out
 
 
@@ -288,9 +382,20 @@ def dirac_like(x):
     with the same type as x, filled with zeros.
     """
     if isinstance(x, torch.Tensor):
-        return dirac(x.shape)
+        return dirac(x.shape, device=x.device)
     else:
-        return TensorList([dirac(xi.shape) for xi in x])
+        return TensorList([dirac(xi.shape, device=xi.device) for xi in x])
+
+
+def dirac_comb_like(x, step):
+    r"""
+    Returns a :class:`deepinv.utils.TensorList` or :class:`torch.Tensor`
+    with the same type as x, filled with a Dirac comb at the given step.
+    """
+    if isinstance(x, torch.Tensor):
+        return dirac_comb(x.shape, step, device=x.device)
+    else:
+        return TensorList([dirac_comb(xi.shape, step, device=xi.device) for xi in x])
 
 
 def ones_like(x):

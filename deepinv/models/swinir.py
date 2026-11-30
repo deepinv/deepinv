@@ -6,18 +6,14 @@
 # -----------------------------------------------------------------------------------
 
 import math
+import collections.abc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.checkpoint as checkpoint
 from .base import Denoiser
-
-# Compatibility with optional dependency on timm
-try:
-    import timm
-    from timm.layers import DropPath, to_2tuple, trunc_normal_
-except ImportError as e:
-    timm = e
+from .utils import load_state_dict_from_url, trunc_normal_, DropPath
+import warnings
 
 
 class Mlp(nn.Module):
@@ -216,7 +212,7 @@ class SwinTransformerBlock(nn.Module):
 
     Args:
         dim (int): Number of input channels.
-        input_resolution (tuple[int]): Input resulotion.
+        input_resolution (tuple[int]): Input resolution.
         num_heads (int): Number of attention heads.
         window_size (int): Window size.
         shift_size (int): Shift size for SW-MSA.
@@ -257,11 +253,14 @@ class SwinTransformerBlock(nn.Module):
             # if window size is larger than input resolution, we don't partition windows
             self.shift_size = 0
             self.window_size = min(self.input_resolution)
-        assert (
-            0 <= self.shift_size < self.window_size
-        ), "shift_size must in 0-window_size"
+        if not 0 <= self.shift_size < self.window_size:  # pragma: no cover
+            raise ValueError(
+                f"shift_size must be in [0, window_size), got shift_size="
+                f"{self.shift_size} and window_size={self.window_size}"
+            )
 
         self.norm1 = norm_layer(dim)
+
         self.attn = WindowAttention(
             dim,
             window_size=to_2tuple(self.window_size),
@@ -392,55 +391,6 @@ class SwinTransformerBlock(nn.Module):
         flops += 2 * H * W * self.dim * self.dim * self.mlp_ratio
         # norm2
         flops += self.dim * H * W
-        return flops
-
-
-class PatchMerging(nn.Module):
-    r"""Patch Merging Layer.
-
-    Args:
-        input_resolution (tuple[int]): Resolution of input feature.
-        dim (int): Number of input channels.
-        norm_layer (nn.Module, optional): Normalization layer.  Default: nn.LayerNorm
-    """
-
-    def __init__(self, input_resolution, dim, norm_layer=nn.LayerNorm):
-        super().__init__()
-        self.input_resolution = input_resolution
-        self.dim = dim
-        self.reduction = nn.Linear(4 * dim, 2 * dim, bias=False)
-        self.norm = norm_layer(4 * dim)
-
-    def forward(self, x):
-        """
-        x: B, H*W, C
-        """
-        H, W = self.input_resolution
-        B, L, C = x.shape
-        assert L == H * W, "input feature has wrong size"
-        assert H % 2 == 0 and W % 2 == 0, f"x size ({H}*{W}) are not even."
-
-        x = x.view(B, H, W, C)
-
-        x0 = x[:, 0::2, 0::2, :]  # B H/2 W/2 C
-        x1 = x[:, 1::2, 0::2, :]  # B H/2 W/2 C
-        x2 = x[:, 0::2, 1::2, :]  # B H/2 W/2 C
-        x3 = x[:, 1::2, 1::2, :]  # B H/2 W/2 C
-        x = torch.cat([x0, x1, x2, x3], -1)  # B H/2 W/2 4*C
-        x = x.view(B, -1, 4 * C)  # B H/2*W/2 4*C
-
-        x = self.norm(x)
-        x = self.reduction(x)
-
-        return x
-
-    def extra_repr(self) -> str:
-        return f"input_resolution={self.input_resolution}, dim={self.dim}"
-
-    def flops(self):
-        H, W = self.input_resolution
-        flops = H * W * self.dim
-        flops += (H // 2) * (W // 2) * 4 * self.dim * 2 * self.dim
         return flops
 
 
@@ -667,6 +617,7 @@ class PatchEmbed(nn.Module):
         self, img_size=224, patch_size=4, in_chans=3, embed_dim=96, norm_layer=None
     ):
         super().__init__()
+
         img_size = to_2tuple(img_size)
         patch_size = to_2tuple(patch_size)
         patches_resolution = [
@@ -715,6 +666,7 @@ class PatchUnEmbed(nn.Module):
         self, img_size=224, patch_size=4, in_chans=3, embed_dim=96, norm_layer=None
     ):
         super().__init__()
+
         img_size = to_2tuple(img_size)
         patch_size = to_2tuple(patch_size)
         patches_resolution = [
@@ -758,7 +710,7 @@ class Upsample(nn.Sequential):
             m.append(nn.PixelShuffle(3))
         else:
             raise ValueError(
-                f"scale {scale} is not supported. " "Supported scales: 2^n and 3."
+                f"scale {scale} is not supported. Supported scales: 2^n and 3."
             )
         super(Upsample, self).__init__(*m)
 
@@ -790,16 +742,15 @@ class UpsampleOneStep(nn.Sequential):
 class SwinIR(Denoiser):
     r"""SwinIR denoising network.
 
-    The Swin Image Restoration (SwinIR) denoising network was introduced in `SwinIR: Image Restoration Using Swin
-    Transformer <https://arxiv.org/abs/2108.10257>`_. This code is adapted from the official implementation by the
+    The Swin Image Restoration (SwinIR) denoising network was introduced by :footcite:t:`liang2021swinir`. This code is adapted from the official implementation by the
     authors.
 
     :param int, tuple img_size: Input image size. Default 128.
     :param int, tuple patch_size: Patch size. Default: 1.
     :param int in_chans: Number of input image channels. Default: 3.
     :param int embed_dim: Patch embedding dimension. Default: 180.
-    :param tuple depths: Depth of each Swin Transformer layer.
-    :param tuple num_heads: Number of attention heads in different layers.
+    :param Sequence depths: Depth of each Swin Transformer layer.
+    :param Sequence num_heads: Number of attention heads in different layers.
     :param int window_size: Window size. Default: 8.
     :param float mlp_ratio: Ratio of mlp hidden dim to embedding dim. Default: 2.
     :param bool qkv_bias: If True, add a learnable bias to query, key, value. Default: True.
@@ -819,12 +770,20 @@ class SwinIR(Denoiser):
         Default: '1conv'.
     :param str, None pretrained: Use a pretrained network. If ``pretrained=None``, the weights will be initialized at
         random using PyTorch's default initialization. If ``pretrained='download'``, the weights will be downloaded from
-        the authors' online repository https://github.com/JingyunLiang/SwinIR/releases/tag/v0.0 (only available for the
-        default architecture). Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
-        Default: 'download'.
+        the authors' online repository https://github.com/JingyunLiang/SwinIR/releases/tag/v0.0. Downloading is only
+        available for the following three architectures:
+
+        - **Denoising net**: ``upscale=1``, ``in_chans`` 1 or 3
+        - **Lightweight super-resolution net**: ``upscale=2``, ``in_chans=3``, ``img_size=64``, ``embed_dim=60``,
+          ``depths=(6, 6, 6, 6)``, ``num_heads=(6, 6, 6, 6)``, ``upsampler='pixelshuffledirect'``
+        - **Classical super-resolution net**: ``upscale=2``, ``in_chans=3``, ``img_size=64``, ``embed_dim=180``,
+          ``depths=(6, 6, 6, 6, 6, 6)``, ``num_heads=(6, 6, 6, 6, 6, 6)``, ``upsampler='pixelshuffle'``
+
+        Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights. Default: 'download'.
         See :ref:`pretrained-weights <pretrained-weights>` for more details.
-    :param int pretrained_noise_level: The noise level of the pretrained model to be downloaded (in 0-255 scale). This
-        value is directly concatenated to the download url; should be chosen in the set {15, 25, 50}. Default: 15.
+    :param int pretrained_noise_level: The noise level of the pretrained denoising model to be downloaded (in 0-255
+        scale). Must be one of {15, 25, 50}.
+        Only used when ``upscale=1``. Default: 15.
     """
 
     def __init__(
@@ -833,8 +792,8 @@ class SwinIR(Denoiser):
         patch_size=1,
         in_chans=3,
         embed_dim=180,
-        depths=[6, 6, 6, 6, 6, 6],
-        num_heads=[6, 6, 6, 6, 6, 6],
+        depths=(6, 6, 6, 6, 6, 6),
+        num_heads=(6, 6, 6, 6, 6, 6),
         window_size=8,
         mlp_ratio=2,
         qkv_bias=True,
@@ -854,11 +813,6 @@ class SwinIR(Denoiser):
         pretrained_noise_level=15,
         **kwargs,
     ):
-        if isinstance(timm, ImportError):
-            raise ImportError(
-                "timm is needed to use the SCUNet class. Please install it with `pip install timm`"
-            ) from timm
-
         super(SwinIR, self).__init__()
         num_in_ch = in_chans
         num_out_ch = in_chans
@@ -869,6 +823,12 @@ class SwinIR(Denoiser):
             self.mean = torch.Tensor(rgb_mean).view(1, 3, 1, 1)
         else:
             self.mean = torch.zeros(1, 1, 1, 1)
+        if (upscale > 1 and not upsampler) or (upscale == 1 and upsampler):
+            warnings.warn(
+                f"The parameters upscale and upsampler should be set conjointly. Found {upscale=} and {upsampler=}.",
+                UserWarning,
+                stacklevel=1,
+            )
         self.upscale = upscale
         self.upsampler = upsampler
         self.window_size = window_size
@@ -912,6 +872,7 @@ class SwinIR(Denoiser):
             self.absolute_pos_embed = nn.Parameter(
                 torch.zeros(1, num_patches, embed_dim)
             )
+
             trunc_normal_(self.absolute_pos_embed, std=0.02)
 
         self.pos_drop = nn.Dropout(p=drop_rate)
@@ -997,32 +958,113 @@ class SwinIR(Denoiser):
 
         if pretrained is not None:
             if pretrained == "download":
-                assert img_size == 128
-                assert in_chans in [1, 3]
-                assert upscale == 1
-                assert window_size == 8
-                assert img_range == 1.0
-                assert embed_dim == 180
-                assert mlp_ratio == 2
-                assert upsampler == ""
-                assert resi_connection == "1conv"
-                assert depths == [6, 6, 6, 6, 6, 6]
-                assert num_heads == [6, 6, 6, 6, 6, 6]
-
-                if in_chans == 1:
-                    weights_url = (
-                        "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/004_grayDN_DFWB_s128w8_SwinIR-M_noise"
-                        + str(pretrained_noise_level)
-                        + ".pth"
+                base_url = (
+                    "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/"
+                )
+                emsg = (
+                    "pretrained is set to download, but {0} is {1!r}; "
+                    "pretrained nets require {0}={2!r}"
+                )
+                if in_chans not in [1, 3]:  # pragma: no cover
+                    raise ValueError(
+                        f"pretrained is set to download, but in_chans is {in_chans}. "
+                        "pretrained nets are only available for in_chans 1 and 3"
                     )
-                elif in_chans == 3:
-                    weights_url = (
-                        "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/005_colorDN_DFWB_s128w8_SwinIR-M_noise"
-                        + str(pretrained_noise_level)
-                        + ".pth"
+                if window_size != 8:  # pragma: no cover
+                    raise ValueError(emsg.format("window_size", window_size, 8))
+                if img_range != 1.0:  # pragma: no cover
+                    raise ValueError(emsg.format("img_range", img_range, 1.0))
+                if mlp_ratio != 2:  # pragma: no cover
+                    raise ValueError(emsg.format("mlp_ratio", mlp_ratio, 2))
+                if resi_connection != "1conv":  # pragma: no cover
+                    raise ValueError(
+                        emsg.format("resi_connection", resi_connection, "1conv")
                     )
 
-                pretrained_weights = torch.hub.load_state_dict_from_url(
+                if upscale == 1:
+                    # denoising
+                    if img_size != 128:  # pragma: no cover
+                        raise ValueError(emsg.format("img_size", img_size, 128))
+                    if embed_dim != 180:  # pragma: no cover
+                        raise ValueError(emsg.format("embed_dim", embed_dim, 180))
+                    if upsampler != "":  # pragma: no cover
+                        raise ValueError(emsg.format("upsampler", upsampler, ""))
+                    if list(depths) != [6, 6, 6, 6, 6, 6]:  # pragma: no cover
+                        raise ValueError(
+                            emsg.format("depths", list(depths), [6, 6, 6, 6, 6, 6])
+                        )
+                    if list(num_heads) != [6, 6, 6, 6, 6, 6]:  # pragma: no cover
+                        raise ValueError(
+                            emsg.format(
+                                "num_heads", list(num_heads), [6, 6, 6, 6, 6, 6]
+                            )
+                        )
+
+                    if in_chans == 1:
+                        weights_url = (
+                            base_url
+                            + "004_grayDN_DFWB_s128w8_SwinIR-M_noise"
+                            + str(pretrained_noise_level)
+                            + ".pth"
+                        )
+                    else:
+                        weights_url = (
+                            base_url
+                            + "005_colorDN_DFWB_s128w8_SwinIR-M_noise"
+                            + str(pretrained_noise_level)
+                            + ".pth"
+                        )
+                elif upscale == 2:
+                    # super-resolution
+                    if img_size != 64:  # pragma: no cover
+                        raise ValueError(emsg.format("img_size", img_size, 64))
+
+                    if in_chans != 3:  # pragma: no cover
+                        raise ValueError(
+                            f"pretrained is set to download with upscale 2, but in_chans is {in_chans}. pretrained super-resolution nets are only available for in_chans 3"
+                        )
+
+                    if upsampler == "pixelshuffledirect":
+                        # lightweight super-resolution
+                        if embed_dim != 60:  # pragma: no cover
+                            raise ValueError(emsg.format("embed_dim", embed_dim, 60))
+                        if list(depths) != [6, 6, 6, 6]:  # pragma: no cover
+                            raise ValueError(
+                                emsg.format("depths", list(depths), [6, 6, 6, 6])
+                            )
+                        if list(num_heads) != [6, 6, 6, 6]:  # pragma: no cover
+                            raise ValueError(
+                                emsg.format("num_heads", list(num_heads), [6, 6, 6, 6])
+                            )
+                        weights_url = (
+                            base_url + "002_lightweightSR_DIV2K_s64w8_SwinIR-S_x2.pth"
+                        )
+                    elif upsampler == "pixelshuffle":
+                        # classical super-resolution
+                        if embed_dim != 180:  # pragma: no cover
+                            raise ValueError(emsg.format("embed_dim", embed_dim, 180))
+                        if list(depths) != [6, 6, 6, 6, 6, 6]:  # pragma: no cover
+                            raise ValueError(
+                                emsg.format("depths", list(depths), [6, 6, 6, 6, 6, 6])
+                            )
+                        if list(num_heads) != [6, 6, 6, 6, 6, 6]:  # pragma: no cover
+                            raise ValueError(
+                                emsg.format(
+                                    "num_heads", list(num_heads), [6, 6, 6, 6, 6, 6]
+                                )
+                            )
+                        weights_url = (
+                            base_url + "001_classicalSR_DF2K_s64w8_SwinIR-M_x2.pth"
+                        )
+                    else:  # pragma: no cover
+                        raise ValueError(
+                            f"pretrained is set to download with upscale 2, but upsampler is {upsampler!r}. pretrained super-resolution nets are only available for upsampler 'pixelshuffle' (classical) and 'pixelshuffledirect' (lightweight)"
+                        )
+                else:
+                    raise ValueError(
+                        f"pretrained is set to download, but upscale is {upscale}. pretrained nets are only available for upscale 1 (denoising) and 2 (lightweight super-resolution)"
+                    )
+                pretrained_weights = load_state_dict_from_url(
                     weights_url, map_location=lambda storage, loc: storage
                 )
             else:
@@ -1142,3 +1184,9 @@ class SwinIR(Denoiser):
         flops += H * W * 3 * self.embed_dim * self.embed_dim
         flops += self.upsample.flops()
         return flops
+
+
+def to_2tuple(x):
+    if isinstance(x, collections.abc.Iterable) and not isinstance(x, str):
+        return tuple(x)
+    return (x, x)

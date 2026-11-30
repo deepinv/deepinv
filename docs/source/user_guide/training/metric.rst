@@ -3,7 +3,7 @@
 Metrics
 =======
 
-This package contains popular metrics for inverse problems.
+This module contains popular metrics for inverse problems.
 
 Metrics are generally used to evaluate the performance of a model, or as the distance function inside a loss function.
 
@@ -77,11 +77,17 @@ Full reference metrics are used to measure the difference between the original `
    * - :class:`deepinv.loss.metric.NMSE`
      - :math:`\text{NMSE}(\hat{x},x) = \frac{\| x - \hat{x} \|_2^2}{\| x \|_2^2}`
 
+   * - :class:`deepinv.loss.metric.NRMSE`
+     - :math:`\text{NRMSE}(\hat{x},x) = \frac{\| x - \hat{x} \|_2}{\| x \|_2} = \sqrt{\text{NMSE}(\hat{x},x)}`
+
    * - :class:`deepinv.loss.metric.MAE`
      - :math:`\text{MAE}(\hat{x},x) = \frac{1}{n} \sum_{i=1}^n |x_i - \hat{x}_i|`
 
    * - :class:`deepinv.loss.metric.PSNR`
      - :math:`\text{PSNR}(\hat{x},x) = 10 \cdot \log_{10} \left( \frac{\text{MAX}^2}{\text{MSE}(\hat{x},x)} \right)`, where :math:`\text{MAX}` is the maximum possible pixel value of the image
+
+   * - :class:`deepinv.loss.metric.SNR`
+     - :math:`\mathrm{SNR} = 10 \log_{10} \left( \frac{\| x_i \|_2^2}{\|x_i - \hat{x}_i\|_2^2} \right)`
 
    * - :class:`deepinv.loss.metric.SSIM`
      - :math:`\text{SSIM}(\hat{x},x) = \frac{(2 \mu_x \mu_{\hat{x}} + C_1)(2 \sigma_{x\hat{x}} + C_2)}{(\mu_x^2 + \mu_{\hat{x}}^2 + C_1)(\sigma_x^2 + \sigma_{\hat{x}}^2 + C_2)}`, where :math:`\mu` and :math:`\sigma` are mean and variance
@@ -102,9 +108,16 @@ Full reference metrics are used to measure the difference between the original `
      - "Error relative global dimensionless synthesis" multispectral image metric for pan-sharpening problems.
 
    * - :class:`deepinv.loss.metric.HaarPSI`
-     - HaarPSI meric tuned for natural and medical images.
+     - HaarPSI metric tuned for natural and medical images.
 
+   * - :class:`deepinv.loss.metric.CosineSimilarity`
+     - :math:`\text{CosineSim}(\hat{x}, x) =\dfrac{\langle \hat{x}, x \rangle}{\|\hat{x}\|_2 \, \|x\|_2}`,where :math:`\langle \hat{x}, x \rangle` is the Euclidean inner product.
 
+   * - :class:`deepinv.loss.metric.GMSD`
+     - Gradient Magnitude Similarity Deviation
+
+   * - :class:`deepinv.loss.metric.RecoveryCoefficient`
+     - :math:`\mathrm{RC}(\hat{x}, x) = \frac{\sum_{i \in \Omega} \hat{x}_i}{\sum_{i \in \Omega} x_i}`
 .. _no-reference-metrics:
 
 No Reference Metrics
@@ -121,5 +134,17 @@ We implement no-reference perceptual metrics, they only require the reconstructe
    * - :class:`deepinv.loss.metric.NIQE`
      - Calculates deviation of image from statistical regularities of natural images.
 
+   * - :class:`deepinv.loss.metric.BRISQUE`
+     - Scores the deviation of an image from the natural scene statistics of pristine natural images, using a support vector regressor trained on human quality ratings.
+
+   * - :class:`deepinv.loss.metric.NIMA`
+     - Predicts the distribution of human opinion scores of an image with a convolutional network, either of its aesthetic appeal or of its technical quality. Higher is better.
+
    * - :class:`deepinv.loss.metric.QNR`
      - Multispectral image metric :math:`\text{QNR}(\hat{x}) = (1-D_\lambda)^\alpha(1 - D_s)^\beta`, where :math:`D_\lambda` and :math:`D_s` are spectral and spatial distortions.
+
+   * - :class:`deepinv.loss.metric.BlurStrength`
+     - Calculates the blurriness of an image based on the spread of edges. Can be used to measure motion blur or out-of-focus blur.
+
+   * - :class:`deepinv.loss.metric.SharpnessIndex`
+     - Calculates the sharpness of an image, can be used to asses image quality.

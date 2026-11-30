@@ -7,11 +7,9 @@ from .base import GeneratorLoss, DiscriminatorLoss
 class SupAdversarialGeneratorLoss(GeneratorLoss):
     r"""Supervised adversarial consistency loss for generator.
 
-    This loss was used in conditional GANs such as Kupyn et al., "DeblurGAN: Blind Motion Deblurring Using
-    Conditional Adversarial Networks", and generative models such as Bora et al., "Compressed Sensing using Generative
-    Models".
+    This loss was as used in conditional GANs such as :footcite:t:`kupyn2018deblurgan` and generative models such as :footcite:t:`bora2017compressed`.
 
-    Constructs adversarial loss between reconstructed image and the ground truth, to be minimised by generator.
+    Constructs adversarial loss between reconstructed image and the ground truth, to be minimized by generator.
 
     :math:`\mathcal{L}_\text{adv}(x,\hat x;D)=\mathbb{E}_{x\sim p_x}\left[q(D(x))\right]+\mathbb{E}_{\hat x\sim p_{\hat x}}\left[q(1-D(\hat x))\right]`
 
@@ -39,7 +37,7 @@ class SupAdversarialGeneratorLoss(GeneratorLoss):
         self, weight_adv: float = 0.01, D: nn.Module = None, device="cpu", **kwargs
     ):
         super().__init__(weight_adv=weight_adv, D=D, device=device, **kwargs)
-        self.name = "SupAdversarialGenerator"
+        self._name = "SupAdversarialGenerator"
 
     def forward(self, x: Tensor, x_net: Tensor, D: nn.Module = None, **kwargs):
         r"""Forward pass for supervised adversarial generator loss.
@@ -54,11 +52,9 @@ class SupAdversarialGeneratorLoss(GeneratorLoss):
 class SupAdversarialDiscriminatorLoss(DiscriminatorLoss):
     r"""Supervised adversarial consistency loss for discriminator.
 
-     This loss was as used in conditional GANs such as Kupyn et al., "DeblurGAN: Blind Motion Deblurring Using
-     Conditional Adversarial Networks", and generative models such as Bora et al., "Compressed Sensing using Generative
-     Models".
+    This loss was as used in conditional GANs such as :footcite:t:`kupyn2018deblurgan` and generative models such as :footcite:t:`bora2017compressed`.
 
-    Constructs adversarial loss between reconstructed image and the ground truth, to be maximised by discriminator.
+    Constructs adversarial loss between reconstructed image and the ground truth, to be maximized by discriminator.
 
     :math:`\mathcal{L}_\text{adv}(x,\hat x;D)=\mathbb{E}_{x\sim p_x}\left[q(D(x))\right]+\mathbb{E}_{\hat x\sim p_{\hat x}}\left[q(1-D(\hat x))\right]`
 
@@ -73,7 +69,7 @@ class SupAdversarialDiscriminatorLoss(DiscriminatorLoss):
         self, weight_adv: float = 1.0, D: nn.Module = None, device="cpu", **kwargs
     ):
         super().__init__(weight_adv=weight_adv, D=D, device=device, **kwargs)
-        self.name = "SupAdversarialDiscriminator"
+        self._name = "SupAdversarialDiscriminator"
 
     def forward(self, x: Tensor, x_net: Tensor, D: nn.Module = None, **kwargs):
         r"""Forward pass for supervised adversarial discriminator loss.
@@ -88,10 +84,9 @@ class SupAdversarialDiscriminatorLoss(DiscriminatorLoss):
 class UnsupAdversarialGeneratorLoss(GeneratorLoss):
     r"""Unsupervised adversarial consistency loss for generator.
 
-    This loss was used in unsupervised generative models such as Bora et al.,
-    "AmbientGAN: Generative models from lossy measurements".
+    This loss was used for unsupervised generative models such as in :footcite:t:`bora2018ambientgan`.
 
-    Constructs adversarial loss between input measurement and re-measured reconstruction :math:`\hat{y}`, to be minimised by generator.
+    Constructs adversarial loss between input measurement and re-measured reconstruction :math:`\hat{y}`, to be minimized by generator.
 
     :math:`\mathcal{L}_\text{adv}(y,\hat y;D)=\mathbb{E}_{y\sim p_y}\left[q(D(y))\right]+\mathbb{E}_{\hat y\sim p_{\hat y}}\left[q(1-D(\hat y))\right]`
 
@@ -122,7 +117,7 @@ class UnsupAdversarialGeneratorLoss(GeneratorLoss):
         device="cpu",
     ):
         super().__init__(weight_adv=weight_adv, D=D, device=device)
-        self.name = "UnsupAdversarialGenerator"
+        self._name = "UnsupAdversarialGenerator"
 
     def forward(self, y: Tensor, y_hat: Tensor, D: nn.Module = None, **kwargs):
         r"""Forward pass for unsupervised adversarial generator loss.
@@ -137,10 +132,9 @@ class UnsupAdversarialGeneratorLoss(GeneratorLoss):
 class UnsupAdversarialDiscriminatorLoss(DiscriminatorLoss):
     r"""Unsupervised adversarial consistency loss for discriminator.
 
-    This loss was used in unsupervised generative models such as
-    Bora et al., "AmbientGAN: Generative models from lossy measurements".
+    This loss was used for unsupervised generative models such as in :footcite:t:`bora2018ambientgan`.
 
-    Constructs adversarial loss between input measurement and re-measured reconstruction, to be maximised
+    Constructs adversarial loss between input measurement and re-measured reconstruction, to be maximized
     by discriminator.
 
     :math:`\mathcal{L}_\text{adv}(y,\hat y;D)=\mathbb{E}_{y\sim p_y}\left[q(D(y))\right]+\mathbb{E}_{\hat y\sim p_{\hat y}}\left[q(1-D(\hat y))\right]`
@@ -154,7 +148,7 @@ class UnsupAdversarialDiscriminatorLoss(DiscriminatorLoss):
 
     def __init__(self, weight_adv: float = 1.0, D: nn.Module = None, device="cpu"):
         super().__init__(weight_adv=weight_adv, D=D, device=device)
-        self.name = "UnsupAdversarialDiscriminator"
+        self._name = "UnsupAdversarialDiscriminator"
 
     def forward(self, y: Tensor, y_hat: Tensor, D: nn.Module = None, **kwargs):
         r"""Forward pass for unsupervised adversarial discriminator loss.

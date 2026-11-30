@@ -1,33 +1,21 @@
+from __future__ import annotations
 from typing import (
     Any,
     Callable,
     NamedTuple,
-    Optional,
 )
 import os
 
-import numpy
-import torch
 import numpy as np
-
-error_import = None
-try:
-    import pandas as pd
-except:
-    error_import = ImportError(
-        "pandas is not available. Please install the pandas package with `pip install pandas`."
-    )
-try:
-    import pydicom
-    from pydicom import dcmread
-except:
-    error_import = ImportError(
-        "pydicom is not available. Please install the pydicom package with `pip install pydicom`."
-    )
+from deepinv.datasets.base import ImageDataset
+from deepinv.utils.io import load_dicom
+from .utils import resolve_root
 
 
-class LidcIdriSliceDataset(torch.utils.data.Dataset):
+class LidcIdriSliceDataset(ImageDataset):
     """Dataset for `LIDC-IDRI <https://www.cancerimagingarchive.net/collection/lidc-idri/>`_ that provides access to CT image slices.
+
+    Published in :footcite:t:`armato2011lung`.
 
     | The Lung Image Database Consortium image collection (LIDC-IDRI) consists
     | of diagnostic and lung cancer screening thoracic computed tomography (CT)
@@ -35,7 +23,7 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
 
     .. warning::
         To download the raw dataset, you will need to install the `NBIA Data Retriever <https://wiki.cancerimagingarchive.net/display/NBIA/Downloading+TCIA+Images>`_,
-        then download the manifest file (.tcia file)`here <https://www.cancerimagingarchive.net/collection/lidc-idri/>`_, and open it by double clicking.
+        then download the manifest file (.tcia file) `here <https://www.cancerimagingarchive.net/collection/lidc-idri/>`_, and open it by double clicking.
 
 
     **Raw data file structure:** ::
@@ -56,6 +44,7 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
     :param str root: Root directory of dataset. Directory path from where we load and save the dataset.
     :param Callable transform:: (optional)  A function/transform that takes in a data sample and returns a transformed version.
     :param bool hounsfield_units: If `True`, convert pixel values to `Hounsfield Units (HU) <https://en.wikipedia.org/wiki/Hounsfield_scale>`_. Default is `False`.
+    :param bool use_dict_output: whether to return output as dict with keys "x", "y", "params" instead of tuple (default `False`).
 
     |sep|
 
@@ -70,6 +59,11 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
             dataloader = torch.utils.data.DataLoader(dataset, batch_size=2, shuffle=True)
             batch = next(iter(dataloader))
             print(batch.shape)
+
+
+    .. note::
+
+        This class requires the `pandas` and `pydicom` packages to be installed. Install them with `pip install pandas` and `pip install pydicom`.
 
     """
 
@@ -90,14 +84,14 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
 
     def __init__(
         self,
-        root: str,
-        transform: Optional[Callable] = None,
+        root: str = None,
+        transform: Callable | None = None,
         hounsfield_units: bool = False,
+        use_dict_output: bool = False,
     ) -> None:
-        if error_import is not None and isinstance(error_import, ImportError):
-            raise error_import
+        import pandas as pd
 
-        self.root = root
+        self.root = resolve_root(root, "LIDC-IDRI-Slice")
         self.transform = transform
         self.hounsfield_units = hounsfield_units
 
@@ -129,7 +123,7 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
             patient_id = sorted_filtered_df.iloc[i]["Subject ID"]
             scan_folder_path = sorted_filtered_df.iloc[i]["File Location"]
 
-            # replace WINDOWS path separator into the curent system path separator
+            # replace WINDOWS path separator into the current system path separator
             scan_folder_path = scan_folder_path.replace("\\", os.sep)
             # replace POSIX path separator into the current system path separator
             scan_folder_path = scan_folder_path.replace("/", os.sep)
@@ -148,6 +142,8 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
                         )
                     )
 
+        super().__init__(use_dict_output=use_dict_output)
+
     def __len__(self) -> int:
         return len(self.sample_identifiers)
 
@@ -155,25 +151,12 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
         slice_fname, scan_folder_path, _ = self.sample_identifiers[idx]
         slice_path = os.path.join(scan_folder_path, slice_fname)
 
-        slice_data = dcmread(slice_path)
-
         if self.hounsfield_units:
             # Raw CT values -> Hounsfield Units (HUs)
-            # Source: https://pydicom.github.io/pydicom/dev/tutorials/pixel_data/introduction.html
-            slice_array = pydicom.pixels.apply_rescale(
-                slice_data.pixel_array, slice_data
-            )
-
-            # NOTE: pydicom.pixels.apply_rescale returns float64 arrays. Most
-            # applications do not need double precision so we cast it back to
-            # float32 for improved memory efficiency.
-
-            # float64 -> float32
-
             # type: numpy.ndarray
             # dtype: float32
             # shape: (512, 512)
-            slice_array = slice_array.astype(np.float32)
+            slice_array = load_dicom(slice_path, as_tensor=False, apply_rescale=True)
         else:
             # NOTE: The dtype of slice_data.pixel_array varies from slice to slice.
             # It is obtained from the associated DICOM (.dcm) file, and it is often
@@ -183,10 +166,11 @@ class LidcIdriSliceDataset(torch.utils.data.Dataset):
             # type: numpy.ndarray
             # dtype: int16
             # shape: (512, 512)
-            slice_array = slice_data.pixel_array
-            slice_array = slice_array.astype(np.int16)
+            slice_array = load_dicom(
+                slice_path, as_tensor=False, apply_rescale=False, dtype=np.int16
+            )
 
         if self.transform is not None:
             slice_array = self.transform(slice_array)
 
-        return slice_array
+        return {"x": slice_array} if self.use_dict_output else slice_array

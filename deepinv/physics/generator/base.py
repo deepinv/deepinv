@@ -1,9 +1,9 @@
-from typing import Dict
+from __future__ import annotations
 import torch
 import torch.nn as nn
-from typing import List, Union
-import warnings
 from hashlib import sha256
+import warnings
+from deepinv.utils.nn import devices_equal
 
 
 def seed_from_string(seed: str) -> int:
@@ -66,22 +66,34 @@ class PhysicsGenerator(nn.Module):
         self.step_func = step
         self.kwargs = kwargs
         self.factory_kwargs = {"device": device, "dtype": dtype}
-        self.device = device
         if rng is None:
             self.rng = torch.Generator(device=device)
         else:
-            # Make sure that the random generator is on the same device as the physics generator
-            assert rng.device == torch.device(
-                device
-            ), f"The random generator is not on the same device as the Physics Generator. Got random generator on {rng.device} and the Physics Generator named {self.__class__.__name__} on {self.device}."
+            if not devices_equal(rng.device, device):
+                raise ValueError(
+                    f"The random generator is not on the same device as the Physics Generator. Got random generator on {rng.device} and the Physics Generator named {self.__class__.__name__} on {device}."
+                )
             self.rng = rng
-        self.initial_random_state = self.rng.get_state()
+
+        # NOTE: There is no use in moving RNG states from one device to another
+        # as Generator.set_state only supports inputs living on the CPU. Yet,
+        # by registering the initial random state as a buffer, it might be
+        # moved to another device. This might hinder performance as the tensor
+        # will need to be moved back to the CPU if it needs to be used later.
+        # We could fix that by letting it be a regular class attribute instead
+        # of a buffer but it would prevent it from being included in the
+        # state dicts which is undesirable.
+        self.register_buffer("initial_random_state", self.rng.get_state().to(device))
 
         # Set attributes
         for k, v in kwargs.items():
             setattr(self, k, v)
 
-    def step(self, batch_size: int = 1, seed: int = None, **kwargs):
+    @property
+    def device(self) -> torch.device:
+        return self.rng.device
+
+    def step(self, batch_size: int = 1, seed: int = None, **kwargs) -> dict:
         r"""
         Generates a batch of parameters for the forward operator.
 
@@ -95,7 +107,7 @@ class PhysicsGenerator(nn.Module):
 
         return self.step_func(batch_size, seed, **kwargs)
 
-    def rng_manual_seed(self, seed: Union[int, str] = None):
+    def rng_manual_seed(self, seed: int | str = None):
         r"""
         Sets the seed for the random number generator.
 
@@ -116,7 +128,8 @@ class PhysicsGenerator(nn.Module):
         r"""
         Reset the random number generator to its initial state.
         """
-        self.rng.set_state(self.initial_random_state)
+        # NOTE: Generator.set_state expects a tensor living on the CPU.
+        self.rng.set_state(self.initial_random_state.cpu())
 
     def __add__(self, other):
         r"""
@@ -136,20 +149,24 @@ class PhysicsGenerator(nn.Module):
 
         return PhysicsGenerator(step=step)
 
-    def average(self, n: int = 2000, batch_size: int = 1) -> dict:
+    def average(self, n: int = 2000, batch_size: int = 1, **kwargs) -> dict:
         """Calculate average of physics generator.
+
         :param int n: number of samples to average over, defaults to 2000
-        :param int n: number of samples to compute in parallel, higher means faster but more costly memory-wise, defaults to 1
+        :param int batch_size: number of samples to compute in parallel, higher means faster but more costly memory-wise, defaults to 1
+        :param kwargs: kwargs to pass to `step` method.
         :returns: A dictionary with the new parameters, that is ``{param_name: param_value}``.
         """
-        assert n > 0, "n must be positive"
-        assert batch_size >= 1, "batch_size must be positive"
+        if n <= 0:  # pragma: no cover
+            raise ValueError(f"n must be positive, got {n}")
+        if batch_size < 1:  # pragma: no cover
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
         params_sum = None
         keys = None
         n_processed = 0
         while n_processed < n:
             n_batch = min(n - n_processed, batch_size)
-            params = self.step(batch_size=n_batch)
+            params = self.step(batch_size=n_batch, **kwargs)
             n_processed += n_batch
             params_partial_sum = {
                 k: v.sum(0, keepdim=True) for (k, v) in params.items()
@@ -162,7 +179,8 @@ class PhysicsGenerator(nn.Module):
                     params.keys()
                 ), "Different calls to PhysicsGenerator.step resulted in dictionaries with different keys"
                 for k in keys:
-                    params_sum[k] += params_partial_sum[k]
+                    if params_partial_sum[k] is not None:
+                        params_sum[k] += params_partial_sum[k]
         params_avg = {k: v / n for (k, v) in params_sum.items()}
         return params_avg
 
@@ -176,6 +194,10 @@ class GeneratorMixture(PhysicsGenerator):
 
     :param list[PhysicsGenerator] generators: the generators instantiated from :class:`deepinv.physics.generator.PhysicsGenerator`.
     :param list[float] probs: the probability of each generator to be used at each step
+    :param: bool use_batch_sampling: whether to sample a different generator for each element in the batch. This is only possible if all generators in the mixture produce parameters with the same keys and shapes. If not, a single generator will be sampled per batch. Defaults to `True`.
+    :param str device: device on which the generator is located, defaults to "cpu"
+    :param torch.Generator rng: a pseudorandom random number generator for the parameter generation. If ``None``, a generator will be created on the specified device with a random seed.
+    :param bool verbose: whether to print warnings about the batch-compatibility of the generators, defaults to False.
 
     |sep|
 
@@ -197,16 +219,72 @@ class GeneratorMixture(PhysicsGenerator):
 
     def __init__(
         self,
-        generators: List[PhysicsGenerator],
-        probs: List[float],
+        generators: list[PhysicsGenerator],
+        probs: list[float],
+        use_batch_sampling: bool = True,
+        device: str | torch.device = "cpu",
         rng: torch.Generator = None,
+        verbose: bool = False,
     ) -> None:
-        super().__init__(rng=rng)
-        probs = torch.tensor(probs)
-        assert torch.sum(probs) == 1, "The sum of the probabilities must be 1."
+        super().__init__(device=device, rng=rng)
+        probs = torch.tensor(probs, device=device)
+        if torch.sum(probs) != 1:  # pragma: no cover
+            raise ValueError(
+                f"The sum of the probabilities must be 1, got {torch.sum(probs).item()}"
+            )
+
+        self.register_buffer("probs", probs)
+        self.register_buffer("cum_probs", torch.cumsum(probs, dim=0))
+
         self.generators = generators
-        self.probs = probs
-        self.cum_probs = torch.cumsum(probs, dim=0)
+
+        self.use_batch_sampling = use_batch_sampling
+        if self.use_batch_sampling:
+            self.use_batch_sampling = self._compatible_generators(
+                generators, verbose=verbose
+            )
+
+    @staticmethod
+    def _compatible_generators(
+        generators: list[PhysicsGenerator], verbose: bool = False
+    ) -> bool:
+        r"""
+        Static method to check if each generator in the mixture produces parameters with the same keys and shapes. If they do, then the mixture can sample a different generator for each element in the batch. If not, then a single generator will be sampled per batch.
+        """
+
+        generators_keys = []
+        generators_params = []
+        for g in generators:
+            params = g.step(batch_size=1)
+            generators_params.append(params)
+            generators_keys.append(set(params.keys()))
+
+        for i in range(len(generators_keys)):
+            for j in range(i + 1, len(generators_keys)):
+                if generators_keys[i] != generators_keys[j]:
+                    if verbose:
+                        warnings.warn(
+                            f"Generators {i} and {j} have different keys. Got {generators_keys[i]} and {generators_keys[j]}. Generators are not batch-compatible, a single generator will be sampled per batch."
+                        )
+                    return False
+
+                for key in generators_keys[i]:
+                    if (
+                        generators_params[i][key].shape
+                        != generators_params[j][key].shape
+                    ):
+                        if verbose:
+                            warnings.warn(
+                                f"Generators {i} and {j} have different shapes for key {key}. Got {generators_params[i][key].shape} and {generators_params[j][key].shape}. Generators are not batch-compatible, a single generator will be sampled per batch."
+                            )
+                        return False
+
+        if verbose:
+            warnings.warn(
+                "All generators have the same keys and shapes. Generators are batch-compatible, the mixture will sample, with replacement, a different generator per batch"
+            )
+
+        return True
 
     def step(self, batch_size: int = 1, seed: int = None, **kwargs):
         r"""
@@ -217,6 +295,41 @@ class GeneratorMixture(PhysicsGenerator):
         :param int seed: the seed for the random number generator.
         :returns: A dictionary with the new parameters, ie ``{param_name: param_value}``.
         """
-        p = torch.rand(1, generator=self.rng).item()  # np.random.uniform()
-        idx = torch.searchsorted(self.cum_probs, p)
-        return self.generators[idx].step(batch_size, seed, **kwargs)
+
+        if self.use_batch_sampling:
+            # Sample a random generator for EACH element in the batch according to self.probs
+            p = torch.rand(batch_size, generator=self.rng, device=self.device)
+            # Get generator index for each sample
+            generator_indices = torch.searchsorted(self.cum_probs, p)
+
+            # Group batch elements by their assigned generator
+            result = {}
+            for gen_idx, generator in enumerate(self.generators):
+                mask = generator_indices == gen_idx
+                if mask.any():
+                    # Find which batch positions use this generator
+                    batch_positions = torch.where(mask)[0]
+                    num_samples = batch_positions.size(0)
+
+                    # Generate parameters for just these samples
+                    params = generator.step(batch_size=num_samples, seed=seed, **kwargs)
+
+                    # Store with position information for later reordering
+                    for key, value in params.items():
+                        if key not in result:
+                            result[key] = torch.empty(
+                                batch_size,
+                                *value.shape[1:],
+                                dtype=value.dtype,
+                                device=value.device,
+                            )
+                        result[key][batch_positions] = value
+
+            return result
+
+        else:
+            p = torch.rand(
+                1, generator=self.rng, device=self.device
+            )  # np.random.uniform()
+            idx = torch.searchsorted(self.cum_probs, p)
+            return self.generators[idx].step(batch_size=batch_size, seed=seed, **kwargs)

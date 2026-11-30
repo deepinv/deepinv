@@ -1,21 +1,23 @@
-from typing import Any, Callable
+from typing import Callable
 import os
-
-from PIL import Image
-import torch
 
 from deepinv.datasets.utils import (
     calculate_md5_for_folder,
     download_archive,
     extract_zipfile,
 )
+from deepinv.datasets.base import ImageFolder
+
+from types import MappingProxyType
+from .utils import resolve_root
 
 
-class DIV2K(torch.utils.data.Dataset):
+class DIV2K(ImageFolder):
     """Dataset for `DIV2K Image Super-Resolution Challenge <https://data.vision.ee.ethz.ch/cvl/DIV2K>`_.
 
-    Images have varying sizes with up to 2040 vertical pixels, and 2040 horizontal pixels.
+    The DIV2K dataset from :footcite:t:`agustsson2017ntire` is a high-quality image dataset originally built for image super-resolution tasks.
 
+    Images have varying sizes with up to 2040 vertical pixels, and 2040 horizontal pixels.
 
     **Raw data file structure:** ::
 
@@ -35,6 +37,7 @@ class DIV2K(torch.utils.data.Dataset):
         If dataset is already downloaded, it is not downloaded again. Default at False.
     :param Callable transform:: (optional)  A function/transform that takes in a PIL image
         and returns a transformed version. E.g, ``torchvision.transforms.RandomCrop``
+    :param bool use_dict_output: whether to return output as dict with keys "x", "y", "params" instead of tuple (default `False`).
 
     |sep|
 
@@ -44,37 +47,43 @@ class DIV2K(torch.utils.data.Dataset):
 
         >>> import shutil
         >>> from deepinv.datasets import DIV2K
-        >>> dataset = DIV2K(root="DIV2K", mode="val", download=True)  # download raw data at root and load dataset
+        >>> dataset = DIV2K(root="DIV2K", mode="val", download=True)  # download raw data at root and load dataset  # doctest: +SKIP
         Dataset has been successfully downloaded.
-        >>> print(dataset.verify_split_dataset_integrity())                # check that raw data has been downloaded correctly
+        >>> print(dataset.verify_split_dataset_integrity())                # check that raw data has been downloaded correctly  # doctest: +SKIP
         True
-        >>> print(len(dataset))                                            # check that we have 100 images
+        >>> print(len(dataset))                                            # check that we have 100 images  # doctest: +SKIP
         100
-        >>> shutil.rmtree("DIV2K")                                    # remove raw data from disk
+        >>> shutil.rmtree("DIV2K")                                    # remove raw data from disk  # doctest: +SKIP
+
+
     """
 
     # https://data.vision.ee.ethz.ch/cvl/DIV2K/
-    archive_urls = {
-        "DIV2K_train_HR.zip": "http://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_train_HR.zip",
-        "DIV2K_valid_HR.zip": "http://data.vision.ee.ethz.ch/cvl/DIV2K/DIV2K_valid_HR.zip",
-    }
+    _archive_urls = MappingProxyType(
+        {
+            "DIV2K_train_HR.zip": "https://huggingface.co/datasets/deepinv/DIV2K/resolve/main/DIV2K_train_HR.zip",
+            "DIV2K_valid_HR.zip": "https://huggingface.co/datasets/deepinv/DIV2K/resolve/main/DIV2K_valid_HR.zip",
+        }
+    )
 
     # for integrity of downloaded data
-    checksums = {
-        "DIV2K_train_HR": "f9de9c251af455c1021017e61713a48b",
-        "DIV2K_valid_HR": "542325e500b0a474c7ad18bae922da72",
-    }
+    _checksums = MappingProxyType(
+        {
+            "DIV2K_train_HR": "f9de9c251af455c1021017e61713a48b",
+            "DIV2K_valid_HR": "542325e500b0a474c7ad18bae922da72",
+        }
+    )
 
     def __init__(
         self,
-        root: str,
+        root: str = None,
         mode: str = "train",
         download: bool = False,
         transform: Callable = None,
+        use_dict_output: bool = False,
     ) -> None:
-        self.root = root
+        self.root = resolve_root(root, "DIV2K")
         self.mode = mode
-        self.transform = transform
 
         if self.mode == "train":
             self.img_dir = os.path.join(self.root, "DIV2K_train_HR")
@@ -102,7 +111,7 @@ class DIV2K(torch.utils.data.Dataset):
                 )
                 # download zip file from the Internet and save it locally
                 download_archive(
-                    url=self.archive_urls[zip_filename],
+                    url=self._archive_urls[zip_filename],
                     save_path=os.path.join(self.root, zip_filename),
                 )
                 # extract local zip file
@@ -118,19 +127,9 @@ class DIV2K(torch.utils.data.Dataset):
                     f"Dataset not found at `{self.root}`. Please set `root` correctly (currently `root={self.root}`), OR set `download=True` (currently `download={download}`)."
                 )
 
-        self.img_list = os.listdir(self.img_dir)
-
-    def __len__(self) -> int:
-        return len(self.img_list)
-
-    def __getitem__(self, idx: int) -> Any:
-        img_path = os.path.join(self.img_dir, self.img_list[idx])
-        # PIL Image
-        img = Image.open(img_path)
-
-        if self.transform is not None:
-            img = self.transform(img)
-        return img
+        super().__init__(
+            self.img_dir, transform=transform, use_dict_output=use_dict_output
+        )
 
     def verify_split_dataset_integrity(self) -> bool:
         """Verify the integrity and existence of the specified dataset split.
@@ -156,10 +155,10 @@ class DIV2K(torch.utils.data.Dataset):
         if self.mode == "train":
             return (
                 calculate_md5_for_folder(self.img_dir)
-                == self.checksums["DIV2K_train_HR"]
+                == self._checksums["DIV2K_train_HR"]
             )
         else:
             return (
                 calculate_md5_for_folder(self.img_dir)
-                == self.checksums["DIV2K_valid_HR"]
+                == self._checksums["DIV2K_valid_HR"]
             )

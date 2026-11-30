@@ -1,7 +1,7 @@
 deepinv.sampling
 ================
 
-This package contains various posterior sampling algorithms, including diffusion-based methods and MCMC methods.
+This module contains various posterior sampling algorithms, including diffusion-based methods and MCMC methods.
 Please refer to the :ref:`user guide <sampling>` for more details.
 
 Diffusion models with Stochastic Differential Equations for Image Generation and Posterior Sampling
@@ -15,14 +15,27 @@ Diffusion models with Stochastic Differential Equations for Image Generation and
     
     deepinv.sampling.BaseSDE
     deepinv.sampling.DiffusionSDE
+    deepinv.sampling.EDMDiffusionSDE
+    deepinv.sampling.SongDiffusionSDE
+    deepinv.sampling.FlowMatching
     deepinv.sampling.VarianceExplodingDiffusion
     deepinv.sampling.VariancePreservingDiffusion
     deepinv.sampling.PosteriorDiffusion
     deepinv.sampling.NoisyDataFidelity
+    deepinv.sampling.ALDDataFidelity
+    deepinv.sampling.ScoreSDEDataFidelity
+    deepinv.sampling.ILVRDataFidelity
     deepinv.sampling.DPSDataFidelity
+    deepinv.sampling.PiGDMDataFidelity
+    deepinv.sampling.MomentMatchingDataFidelity
+    deepinv.sampling.DDRMDataFidelity
+    deepinv.sampling.DiffPIRDataFidelity
     deepinv.sampling.BaseSDESolver
     deepinv.sampling.EulerSolver
     deepinv.sampling.HeunSolver
+    deepinv.sampling.AncestralSolver
+    deepinv.sampling.DDPMSolver
+    deepinv.sampling.DDIMSolver
     deepinv.sampling.SDEOutput
 
 
@@ -41,6 +54,25 @@ Custom diffusion posterior samplers
     deepinv.sampling.DPS
     deepinv.sampling.DiffusionSampler
 
+Base Class
+----------
+.. userguide:: sampling
+
+.. autosummary::
+   :toctree: stubs
+   :template: myfunc_template.rst
+   :nosignatures:
+
+   deepinv.sampling.sampling_builder
+
+.. autosummary::
+   :toctree: stubs
+   :template: myclass_template.rst
+   :nosignatures:
+
+   deepinv.sampling.BaseSampling
+
+
 Markov Chain Monte Carlo Langevin
 ---------------------------------
 .. userguide:: mcmc
@@ -50,7 +82,17 @@ Markov Chain Monte Carlo Langevin
    :template: myclass_template.rst
    :nosignatures:
 
-    deepinv.sampling.MonteCarlo
     deepinv.sampling.ULA
     deepinv.sampling.SKRock
 
+Iterators
+---------
+.. autosummary::
+   :toctree: stubs
+   :template: myclass_template.rst
+   :nosignatures:
+
+    deepinv.sampling.SamplingIterator
+    deepinv.sampling.SKRockIterator
+    deepinv.sampling.ULAIterator
+    deepinv.sampling.DiffusionIterator

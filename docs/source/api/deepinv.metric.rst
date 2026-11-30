@@ -29,6 +29,7 @@ Full Reference Metrics
     deepinv.loss.metric.NMSE
     deepinv.loss.metric.MAE
     deepinv.loss.metric.PSNR
+    deepinv.loss.metric.SNR
     deepinv.loss.metric.SSIM
     deepinv.loss.metric.L1L2
     deepinv.loss.metric.LpNorm
@@ -36,7 +37,10 @@ Full Reference Metrics
     deepinv.loss.metric.SpectralAngleMapper
     deepinv.loss.metric.ERGAS
     deepinv.loss.metric.HaarPSI
-
+    deepinv.loss.metric.CosineSimilarity
+    deepinv.loss.metric.GMSD
+    deepinv.loss.metric.RecoveryCoefficient
+    deepinv.loss.metric.NRMSE
 
 No Reference Metrics
 --------------------
@@ -48,4 +52,8 @@ No Reference Metrics
    :nosignatures:
 
     deepinv.loss.metric.NIQE
+    deepinv.loss.metric.BRISQUE
+    deepinv.loss.metric.NIMA
     deepinv.loss.metric.QNR
+    deepinv.loss.metric.BlurStrength
+    deepinv.loss.metric.SharpnessIndex

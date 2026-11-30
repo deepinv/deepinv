@@ -1,9 +1,9 @@
 """
-PnP with custom optimization algorithm (Condat-Vu Primal-Dual)
+PnP with custom optimization algorithm (Primal-Dual Condat-Vu)
 ====================================================================================================
 
 This example shows how to define your own optimization algorithm.
-For example, here, we implement the Condat-Vu Primal-Dual algorithm,
+For example, here, we implement the Primal-Dual Condat-Vu (CV) algorithm,
 and apply it for Single Pixel Camera reconstruction.
 """
 
@@ -13,8 +13,8 @@ import torch
 from deepinv.models import DnCNN
 from deepinv.optim.data_fidelity import L2
 from deepinv.optim.prior import PnP
-from deepinv.optim.optimizers import optim_builder
-from deepinv.utils.demo import load_example
+from deepinv.optim.optimizers import BaseOptim
+from deepinv.utils import load_example
 from deepinv.utils.plotting import plot, plot_curves
 from deepinv.optim.optim_iterators import OptimIterator, fStep, gStep
 
@@ -27,12 +27,10 @@ from deepinv.optim.optim_iterators import OptimIterator, fStep, gStep
 # The Condat-Vu Primal-Dual algorithm is defined as follows:
 #
 # .. math::
-#         \begin{align*}
 #         v_k &= x_k-\tau A^\top z_k \\
 #         x_{k+1} &= \operatorname{prox}_{\tau g}(v_k) \\
 #         u_k &= z_k + \sigma A(2x_{k+1}-x_k) \\
 #         z_{k+1} &= \operatorname{prox}_{\sigma f^*}(u_k)
-#         \end{align*}
 #
 # where :math:`f^*` is the Fenchel-Legendre conjugate of :math:`f`.
 
@@ -69,6 +67,9 @@ class CVIteration(OptimIterator):
         F = (
             self.F_fn(x, cur_data_fidelity, cur_params, y, physics)
             if self.has_cost
+            and self.F_fn is not None
+            and cur_data_fidelity is not None
+            and cur_prior is not None
             else None
         )
         return {"est": (x, z), "cost": F}
@@ -104,7 +105,7 @@ class fStepCV(fStep):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
-    def forward(self, u, cur_data_fidelity, cur_params, y, phyics):
+    def forward(self, u, cur_data_fidelity, cur_params, y, physics):
         r"""
         Single iteration on the data-fidelity term :math:`f`.
 
@@ -114,7 +115,9 @@ class fStepCV(fStep):
         :param torch.Tensor y: Input data.
         :param deepinv.physics physics: Instance of the physics modeling the data-fidelity term.
         """
-        return cur_data_fidelity.d.prox_conjugate(u, y, gamma=cur_params["sigma"])
+        return cur_data_fidelity.d.prox_conjugate(
+            u, y, gamma=cur_params["stepsize_dual"]
+        )
 
 
 class gStepCV(gStep):
@@ -142,6 +145,45 @@ class gStepCV(gStep):
 
 
 # %%
+# Define the Conva-Vu model as a subclass of :class:`deepinv.optim.BaseOptim`,
+# in the model of other optimizer of the library, see for example :class:`deepinv.optim.ADMM`.
+# ----------------------------------------------------------------------------------------
+
+
+class CV(BaseOptim):
+    r"""
+    Primal-Dual Condat-Vu (CV) optimization algorithm.
+    """
+
+    def __init__(
+        self,
+        data_fidelity=None,
+        prior=None,
+        lambda_reg=1.0,
+        stepsize=1.0,
+        stepsize_dual=1.0,
+        beta=1.0,
+        sigma_denoiser=None,
+        **kwargs,
+    ):
+        params_algo = {
+            "lambda": lambda_reg,
+            "stepsize": stepsize,
+            "stepsize_dual": stepsize_dual,
+            "g_param": sigma_denoiser,
+            "beta": beta,
+        }
+
+        super(CV, self).__init__(
+            CVIteration(),
+            params_algo=params_algo,
+            data_fidelity=data_fidelity,
+            prior=prior,
+            **kwargs,
+        )
+
+
+# %%
 # Setup paths for data loading and results.
 # ----------------------------------------------------------------------------------------
 #
@@ -158,7 +200,7 @@ RESULTS_DIR = BASE_DIR / "results"
 # Set the global random seed from pytorch to ensure reproducibility of the example.
 torch.manual_seed(0)
 
-device = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
+device = dinv.utils.get_device()
 
 # Set up the variable to fetch dataset and operators.
 method = "PnP"
@@ -186,13 +228,13 @@ noise_level_img = 0.03  # Gaussian Noise standard deviation for the degradation
 n_channels = 1  # 3 for color images, 1 for gray-scale images
 physics = dinv.physics.SinglePixelCamera(
     m=600,
-    img_shape=(1, 64, 64),
+    img_size=(1, 64, 64),
     ordering="cake_cutting",
     noise_model=dinv.physics.GaussianNoise(sigma=noise_level_img),
     device=device,
 )
 
-# Use parallel dataloader if using a GPU to fasten training,
+# Use parallel dataloader if using a GPU to speed up training,
 # otherwise, as all computes are on CPU, use synchronous data loading.
 num_workers = 4 if torch.cuda.is_available() else 0
 
@@ -200,17 +242,17 @@ num_workers = 4 if torch.cuda.is_available() else 0
 # %%
 # Set up the PnP algorithm to solve the inverse problem.
 # --------------------------------------------------------------------------------
-# We build the PnP model using the :func:`deepinv.optim.optim_builder` function,
-# and setting the iterator to our custom CondatVu algorithm.
+# We build the PnP model using our custom :func:`deepinv.optim.PDCP` function.
 #
 # The primal dual stepsizes :math:`\tau` corresponds to the ``stepsize`` key and :math:`\sigma` to the ``sigma`` key.
-# The ``g_param`` key corresponds to the noise level of the denoiser.
 #
 # For the denoiser, we choose the 1-Lipschitz grayscale DnCNN model (see the :ref:`pretrained-weights <pretrained-weights>`).
 #
 
 # Set up the PnP algorithm parameters :
-params_algo = {"stepsize": 0.99, "g_param": 0.01, "sigma": 0.99}
+stepsize = 0.99  # primal stepsize
+stepsize_dual = 0.99  # dual stepsize
+sigma_denoiser = 0.01  # denoiser parameter (noise level)
 max_iter = 200
 early_stop = True  # stop the algorithm when convergence is reached
 
@@ -227,15 +269,15 @@ denoiser = DnCNN(
 prior = PnP(denoiser=denoiser)
 
 # instantiate the algorithm class to solve the IP problem.
-iteration = CVIteration(F_fn=None, has_cost=False)
-model = optim_builder(
-    iteration=iteration,
+model = CV(
     prior=prior,
     data_fidelity=data_fidelity,
+    stepsize=stepsize,
+    stepsize_dual=stepsize_dual,
+    sigma_denoiser=sigma_denoiser,
     early_stop=early_stop,
     max_iter=max_iter,
     verbose=True,
-    params_algo=params_algo,
 )
 
 # %%

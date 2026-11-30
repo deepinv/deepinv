@@ -12,7 +12,7 @@ class ResNet(nn.Module):
     """Simple implementation of ResNet with ReLU activation
 
     :param int hidden_channels: number of hidden channels, defaults to 32
-    :param int num_blocks: numer of ResNet blocks, defaults to 4
+    :param int num_blocks: number of ResNet blocks, defaults to 4
     :param bool batch_norm: whether to add batchnorm layers, defaults to True
     :param bool relu_before_addition: perform activation before residual addition, defaults to False
     """
@@ -41,7 +41,7 @@ class ResNet(nn.Module):
                 padding=1,
             ),
             nn.BatchNorm2d(hidden_channels) if self.batch_norm else nn.Identity(),
-            nn.ReLU(),
+            nn.ReLU(inplace=True),
             nn.Conv2d(
                 in_channels=hidden_channels,
                 out_channels=hidden_channels,
@@ -50,20 +50,20 @@ class ResNet(nn.Module):
                 padding=1,
             ),
             nn.BatchNorm2d(hidden_channels) if self.batch_norm else nn.Identity(),
-            nn.ReLU() if self.relu_before_addition else nn.Identity(),
+            nn.ReLU(inplace=True) if self.relu_before_addition else nn.Identity(),
         )
 
     def forward(self, x):
         for block in self.blocks:
             x = x + block(x)
-            x = nn.ReLU()(x) if not self.relu_before_addition else x
+            x = nn.ReLU(inplace=True)(x) if not self.relu_before_addition else x
         return x
 
 
 class PanNet(nn.Module):
     """PanNet architecture for pan-sharpening.
 
-    PanNet neural network from Yang et al. `PanNet: A Deep Network Architecture for Pan-Sharpening <https://ieeexplore.ieee.org/document/8237455/>`_, ICCV 2017.
+    PanNet neural network from :footcite:t:`yang2017pannet`.
 
     Takes input measurements as a :class:`deepinv.utils.TensorList` with elements (MS, PAN),
     where MS is the low-resolution multispectral image of shape (B, C, H, W) and PAN is the
@@ -74,6 +74,8 @@ class PanNet(nn.Module):
     :param int scale_factor: pansharpening downsampling ratio HR/LR, defaults to 4
     :param int highpass_kernel_size: square kernel size for extracting high-frequency features, defaults to 5
     :param str device: torch device, defaults to "cpu"
+
+
     """
 
     def __init__(
@@ -89,6 +91,7 @@ class PanNet(nn.Module):
         self.scale_factor = scale_factor
         self.hrms_shape = hrms_shape
         self.device = device
+
         self.upsampler = self.create_sampler("up", self.hrms_shape)
 
         self.boxblur = Blur(
@@ -119,7 +122,7 @@ class PanNet(nn.Module):
                 stride=1,
                 padding=1,
             ),
-        )
+        ).to(self.device)
 
     def create_sampler(
         self, direction: str, hr_shape: tuple, noise_gain: float = 0.0
@@ -158,10 +161,10 @@ class PanNet(nn.Module):
         lr_highpass = self.highpass(lr)
         pan_highpass = self.highpass(pan)
 
-        lr_highpass_up = self.upsampler(lr_highpass)  # note fixed upsampler
+        lr_highpass_up = self.upsampler(lr_highpass) * self.scale_factor**2
 
         ms = torch.cat([pan_highpass, lr_highpass_up], dim=1)
 
-        output = self.net(ms) + self.upsampler(lr)
+        output = self.net(ms) + self.upsampler(lr) * self.scale_factor**2
 
         return output

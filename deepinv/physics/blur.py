@@ -1,20 +1,15 @@
-from torchvision.transforms.functional import rotate
-import torchvision
+from __future__ import annotations
+from warnings import warn
 import torch
-import numpy as np
 import torch.fft as fft
 from torch import Tensor
-from deepinv.physics.forward import LinearPhysics, DecomposablePhysics
-from deepinv.physics.functional import (
-    conv2d,
-    conv_transpose2d,
-    conv_transpose2d_fft,
-    filter_fft_2d,
-    product_convolution2d,
-    product_convolution2d_adjoint,
-    conv3d_fft,
-    conv_transpose3d_fft,
-)
+import torch.nn.functional as F
+from deepinv.physics.forward import LinearPhysics, DecomposablePhysics, adjoint_function
+import deepinv.physics.functional as dF
+from deepinv.utils.mixins import TiledMixin2d
+from deepinv.utils._internal import _as_pair, _add_tuple
+from deepinv.utils._tiling import _resolve_tiling_params, _compute_needed_pad
+from deepinv.utils.decorators import _deprecated_func_replaced_by
 
 
 class Downsampling(LinearPhysics):
@@ -30,12 +25,16 @@ class Downsampling(LinearPhysics):
     where :math:`h` is a low-pass filter and :math:`S` is a subsampling operator.
 
     :param torch.Tensor, str, None filter: Downsampling filter. It can be ``'gaussian'``, ``'bilinear'``, ``'bicubic'``
-        , ``'sinc'`` or a custom ``torch.Tensor`` filter. If ``None``, no filtering is applied.
-    :param tuple[int] img_size: size of the input image
+        , ``'sinc'`` or a custom ``torch.Tensor`` filter. If ``None``, no filtering is applied. Bicubic downsampling is a sensible default if you are not sure which filter to use.
+    :param tuple[int], None img_size: optional size of the high resolution image `(C, H, W)`.
+        If `tuple`, use this fixed image size.
+        If `None`, override on-the-fly using input data size and `factor` (note that here, `A_adjoint` will
+        only produce even img shapes).
     :param int factor: downsampling factor
     :param str padding: options are ``'valid'``, ``'circular'``, ``'replicate'`` and ``'reflect'``.
         If ``padding='valid'`` the blurred output is smaller than the image (no padding)
         otherwise the blurred output has the same size as the image.
+    :param torch.device, str device: Device on which the physics' buffers will be created. If a buffer is updated via ``physics.update_parameters()``, if not None, it will be automatically casted to the device of the replaced buffer, else, use the device of the provided value. To change the device of all buffers, please use ``physics.to(device)``.
 
     |sep|
 
@@ -57,80 +56,284 @@ class Downsampling(LinearPhysics):
 
     def __init__(
         self,
-        img_size,
-        filter=None,
-        factor=2,
-        device="cpu",
-        padding="circular",
+        img_size: tuple[int, ...] = None,
+        filter: str | Tensor = "warn",
+        factor: int = 2,
+        device: torch.device | str = "cpu",
+        padding: str = "circular",
         **kwargs,
     ):
-        super().__init__(**kwargs)
-        self.factor = factor
-        assert isinstance(factor, int), "downsampling factor should be an integer"
-        # assert len(img_size) == 3, "img_size should be a tuple of length 3, C x H x W"
-        self.imsize = img_size
+        if filter == "warn":
+            warn(
+                "Leaving the filter as default is deprecated and will be removed in future versions. Please specify filter=None for bare decimation, or one of the available filters (gaussian, bilinear, bicubic, sinc) for filtered downsampling. You can use filter='bicubic' as a sensible anti-aliasing filter if you are not sure which one to use.",
+                category=DeprecationWarning,
+                stacklevel=2,
+            )
+            filter = None
+        super().__init__(device=device, **kwargs)
+        self.imsize = tuple(img_size) if isinstance(img_size, list) else img_size
+        self.imsize_dynamic = (3, 128, 128)  # placeholder
         self.padding = padding
-        self.device = device
-        self.filter = filter
-        self.update_parameters(filter=filter, factor=factor, **kwargs)
 
-    def A(self, x, filter=None, factor=None, **kwargs):
+        imsize = self.imsize if self.imsize is not None else self.imsize_dynamic
+        filter_parameters = self.get_filter_parameters(
+            img_size=imsize, filter=filter, factor=factor, device=device
+        )
+        self.factor = filter_parameters["factor"]
+
+        self.register_buffer("filter", filter_parameters["filter"])
+
+        # Used for prox_l2 computation when `use_fft=True` and `padding='circular'`
+        self.register_buffer("Fh", filter_parameters["Fh"])
+        self.register_buffer("Fhc", filter_parameters["Fhc"])
+        self.register_buffer("Fh2", filter_parameters["Fh2"])
+
+        self.to(device)
+
+    @staticmethod
+    def get_filter_parameters(
+        img_size: tuple[int, ...] | None = None,
+        filter: Tensor | str | list[str] | None = None,
+        factor: int | float | Tensor | None = None,
+        device: torch.device | str = "cpu",
+    ) -> dict[str, torch.Tensor]:
+        r"""
+        Create a filter tensor with specified downsampling factor
+
+        :param tuple[int] img_size: size of the high resolution image `(C, H, W)`.
+        :param torch.Tensor, str, list[str] filter: Filter name or tensor
+         to be applied to the input image before downsampling.
+        :param int, float, torch.Tensor factor: Downsampling factor to be applied to the input image.
+        :param torch.device, str device: Device where the filter tensor will be created or pushed to.
+        """
+
+        parameters = {}
+
+        if factor is not None:
+            factor = Downsampling.check_factor(factor=factor)
+            parameters["factor"] = factor
+        else:
+            parameters["factor"] = None
+
+        if filter is not None:
+            if factor is None:  # pragma: no cover
+                raise ValueError("factor must be provided when filter is not None.")
+            if img_size is None:  # pragma: no cover
+                raise ValueError("img_size must be provided when filter is not None.")
+
+            if isinstance(filter, list):
+                # Batched filter strings
+                if len(set(filter)) == 1 and isinstance(filter[0], str):
+                    filter = filter[0]
+                else:
+                    raise ValueError(
+                        f"Downsampling supports filter string lists if they are identical, but got unique filters {set(filter)}."
+                    )
+
+            if isinstance(filter, torch.Tensor):
+                filter = filter.to(device)
+            elif filter == "gaussian":
+                filter = dF.gaussian_blur(sigma=(factor, factor), device=device)
+            elif filter == "bilinear":
+                filter = dF.bilinear_filter(factor, device=device)
+            elif filter == "bicubic":
+                filter = dF.bicubic_filter(factor, device=device)
+            elif filter == "sinc":
+                filter = dF.sinc_filter(factor, length=4 * factor, device=device)
+
+            # `Fh` is initialized on `filter.device`
+            Fh = dF.filter_fft(filter, img_size, real_fft=False)
+            Fhc = torch.conj(Fh)
+            Fh2 = Fhc * Fh
+
+            parameters["filter"] = filter
+            parameters["Fh"] = Fh
+            parameters["Fhc"] = Fhc
+            parameters["Fh2"] = Fh2
+        else:
+            parameters["filter"] = None
+            parameters["Fh"] = None
+            parameters["Fhc"] = None
+            parameters["Fh2"] = None
+
+        return parameters
+
+    def update_parameters(
+        self,
+        filter: Tensor | str | list[str] = None,
+        factor: int | float | Tensor = None,
+        device: torch.device | str = None,
+        **kwargs,
+    ):
+        r"""
+        Updates the current filter and/or factor.
+
+        :param torch.Tensor, str, list[str] filter: New filter to be applied to the input image.
+        :param int, float, torch.Tensor factor: New downsampling factor to be applied to the input image.
+        :param torch.device, str device: When``self.filter`` is ``None`` and if ``filter`` is a ``str`, specifies the device where the new filter will be created. When``self.filter`` is ``None`` and ``filter`` is a ``torch.Tensor``, the device is inferred from the provided ``filter`` tensor. Ignored otherwise.
+        """
+        if factor is not None and filter is None and self.filter is not None:
+            warn(
+                "Updating factor but not filter. Filter will not be valid for new factor. Pass filter string or new filter to resolve this."
+            )
+
+        imsize = self.imsize if self.imsize is not None else self.imsize_dynamic
+
+        # self.filter can be None after initialization
+        if self.filter is None:
+            if device is None and not isinstance(filter, Tensor):
+                _self_device = self._device_holder.device
+                warn(
+                    "The current filter is None and no device is provided."
+                    f"Will proceed with self.device={_self_device}"
+                    "The self.device attribute is deprecated and will be removed. Please pass the `device` argument to update_parameters. In future versions, device will be set to'cpu'.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+
+                device = _self_device
+
+            if isinstance(filter, Tensor):
+                if device is not None:
+                    warn(
+                        f"Got device={device}. The device argument is ignored since the provided ``filter`` is a Tensor. To change the device of the underlying filter, please use physics.to(device).",
+                        stacklevel=2,
+                    )
+
+                device = filter.device
+
+                # NOTE: to properly handle self._device_holder, which tracks the
+                # deprecated self.device property.
+                # When self.device is no longer supported, this line can be removed
+                # as no "implicit" device will be tied to self when self.filter is None.
+                self.to(device)
+
+        # the device of self.filter (which is equal to self._device_holder.device) takes precedence
+        elif isinstance(self.filter, Tensor):
+            if isinstance(filter, Tensor):
+                if self.filter.device.type != filter.device.type:
+                    warn(
+                        "The provided ``filter`` is on a different device than the current filter ``self.filter``. The current underlying self.filter.device={self.filter.device} will be used.",
+                        stacklevel=2,
+                    )
+
+            device = self.filter.device
+
+        # filter_parameters contains keys "factor", "filter", "Fh", "Fhc", "Fh2"
+        # "filter", "Fh", "Fhc", "Fh2" are Tensor arguments
+        filter_parameters = self.get_filter_parameters(
+            img_size=imsize,
+            filter=filter,
+            factor=factor if factor is not None else self.factor,
+            device=device,
+        )
+        if filter_parameters["factor"] is not None:
+            self.factor = filter_parameters.pop("factor")
+
+        # IF filter_parameters["filter"] is not None then update of "Fh", "Fhc", "Fh2" has
+        # already been triggered in `self.get_filter_parameters`
+        # ELSE, computation of "Fh", "Fhc", "Fh2" is triggered here in case a
+        # change of domain size (imsize_dynamic) has occurred
+        # FIXME: When `self.imsize` is None, need to track changes of `self.imsize_dynamic`
+        # to avoid recomputation of "Fh" when not needed
+        if filter_parameters["filter"] is None and self.filter is not None:
+            imsize = self.imsize if self.imsize is not None else self.imsize_dynamic
+
+            filter_parameters["Fh"] = dF.filter_fft(
+                self.filter, imsize, real_fft=False, dims=(-2, -1)
+            ).to(device)
+            filter_parameters["Fhc"] = torch.conj(filter_parameters["Fh"])
+            filter_parameters["Fh2"] = (
+                filter_parameters["Fhc"] * filter_parameters["Fh"]
+            )
+
+        # user is allowed to override parameters updates
+        filter_parameters.update(**kwargs)
+
+        super().update_parameters(**filter_parameters)
+
+    def A(
+        self,
+        x: Tensor,
+        filter: Tensor | str | list[str] = None,
+        factor: int | float | Tensor = None,
+        **kwargs,
+    ) -> Tensor:
         r"""
         Applies the downsampling operator to the input image.
 
         :param torch.Tensor x: input image.
-        :param None, torch.Tensor filter: Filter :math:`h` to be applied to the input image before downsampling.
+        :param None, str, torch.Tensor, list[str] filter: Filter :math:`h` to be applied to the input image before downsampling.
             If not ``None``, it uses this filter and stores it as the current filter.
+        :param int, float, torch.Tensor factor: downsampling factor. If not `None`, use this factor and store it as current factor.
+
+        .. warning::
+
+            If `factor` is passed, `filter` must also be passed as a `str` or `Tensor`, in order to update the filter to the new factor.
+
         """
-        self.update_parameters(filter=filter, factor=factor, **kwargs)
+        self.imsize_dynamic = x.shape[-3:]
+        self.update_parameters(filter=filter, factor=factor, device=x.device, **kwargs)
 
         if self.filter is not None:
-            x = conv2d(x, self.filter, padding=self.padding)
+            x = dF.conv2d(x, self.filter, padding=self.padding)
 
         x = x[:, :, :: self.factor, :: self.factor]  # downsample
 
         return x
 
-    def A_adjoint(self, y, filter=None, factor=None, **kwargs):
+    def A_adjoint(
+        self,
+        y: Tensor,
+        filter: Tensor | str | list[str] = None,
+        factor: int | float | Tensor = None,
+        **kwargs,
+    ) -> Tensor:
         r"""
         Adjoint operator of the downsampling operator.
 
         :param torch.Tensor y: downsampled image.
-        :param None, torch.Tensor filter: Filter :math:`h` to be applied to the input image before downsampling.
+        :param None, str, torch.Tensor, list[str] filter: Filter :math:`h` to be applied to the input image before downsampling.
             If not ``None``, it uses this filter and stores it as the current filter.
+        :param int, float, torch.Tensor factor: downsampling factor. If not `None`, use this factor and store it as current factor.
+
+        .. warning::
+
+            If `factor` is passed, `filter` must also be passed as a `str` or `Tensor`, in order to update the filter to the new factor.
+
         """
-        if filter is not None or factor is not None:
-            self.update_parameters(filter=filter, factor=factor, **kwargs)
+        self.imsize_dynamic = (
+            y.shape[-3],
+            y.shape[-2] * self.factor,
+            y.shape[-1] * self.factor,
+        )
+        self.update_parameters(filter=filter, factor=factor, device=y.device, **kwargs)
 
-        imsize = self.imsize
+        imsize = self.imsize if self.imsize is not None else self.imsize_dynamic
 
-        if self.filter is not None:
-            if self.padding == "valid":
-                imsize = (
-                    self.imsize[0],
-                    self.imsize[1] - self.filter.shape[-2] + 1,
-                    self.imsize[2] - self.filter.shape[-1] + 1,
-                )
-            else:
-                imsize = (
-                    self.imsize[0],
-                    self.imsize[1],
-                    self.imsize[2],
-                )
+        if self.filter is not None and self.padding == "valid":
+            imsize = (
+                imsize[0],
+                imsize[1] - self.filter.shape[-2] + 1,
+                imsize[2] - self.filter.shape[-1] + 1,
+            )
+        else:
+            imsize = imsize[:3]
 
         x = torch.zeros((y.shape[0],) + imsize, device=y.device, dtype=y.dtype)
         x[:, :, :: self.factor, :: self.factor] = y  # upsample
         if self.filter is not None:
-            x = conv_transpose2d(
+            x = dF.conv_transpose2d(
                 x, self.filter, padding=self.padding
             )  # Note: this may be slow against x = conv_transpose2d_fft(x, self.filter) in the case of circular padding
 
         return x
 
-    def prox_l2(self, z, y, gamma, use_fft=True, **kwargs):
+    def prox_l2(
+        self, z: Tensor, y: Tensor, gamma: float, use_fft: bool = True, **kwargs
+    ) -> Tensor:
         r"""
-        If the padding is circular, it computes the proximal operator with the closed-formula of
-        https://arxiv.org/abs/1510.00143.
+        If the padding is circular, it computes the proximal operator with the closed-formula of :footcite:t:`zhu2014fast`.
 
         Otherwise, it computes it using the conjugate gradient algorithm which can be slow if applied many times.
         """
@@ -159,49 +362,83 @@ class Downsampling(LinearPhysics):
         else:
             return LinearPhysics.prox_l2(self, z, y, gamma, **kwargs)
 
-    def update_parameters(self, filter=None, factor=None, **kwargs):
-        r"""
-        Updates the current filter and/or factor.
+    @staticmethod
+    def check_factor(factor: int | float | Tensor) -> int:
+        """Check new downsampling factor.
 
-        :param torch.Tensor filter: New filter to be applied to the input image.
-        :param int factor: New downsampling factor to be applied to the input image.
+        :param int, float, torch.Tensor factor: downsampling factor to be checked and cast to `int`. If :class:`torch.Tensor`,
+            it must be 1D and all its elements must be the same, since downsampling only supports one factor per batch.
+        :return: `int`: factor
         """
-        if factor is not None:
-            self.factor = factor
+        if isinstance(factor, (int, float)):
+            return int(factor)
+        elif isinstance(factor, Tensor):
+            if factor.ndim > 1:
+                raise ValueError("Factor tensor must be 1D.")
 
-        if filter is not None:
-            if isinstance(filter, torch.nn.Parameter):
-                self.filter = filter.requires_grad_(False).to(self.device)
-            if isinstance(filter, torch.Tensor):
-                self.filter = torch.nn.Parameter(filter, requires_grad=False).to(
-                    self.device
+            factor = torch.unique(factor)
+            if len(factor) > 1:
+                raise ValueError(
+                    f"Downsampling only supports one unique factor per batch, but got factors {torch.unique(factor).tolist()}."
                 )
-            elif filter == "gaussian":
-                self.filter = torch.nn.Parameter(
-                    gaussian_blur(sigma=(self.factor, self.factor)), requires_grad=False
-                ).to(self.device)
-            elif filter == "bilinear":
-                self.filter = torch.nn.Parameter(
-                    bilinear_filter(self.factor), requires_grad=False
-                ).to(self.device)
-            elif filter == "bicubic":
-                self.filter = torch.nn.Parameter(
-                    bicubic_filter(self.factor), requires_grad=False
-                ).to(self.device)
-            elif filter == "sinc":
-                self.filter = torch.nn.Parameter(
-                    sinc_filter(self.factor, length=4 * self.factor),
-                    requires_grad=False,
-                ).to(self.device)
 
-        if self.filter is not None:
-            self.Fh = filter_fft_2d(self.filter, self.imsize, real_fft=False).to(
-                self.device
+            return int(factor.item())
+        else:
+            raise ValueError(
+                f"Factor must be an integer, got {factor} of type {type(factor)}."
             )
-            self.Fhc = torch.nn.Parameter(torch.conj(self.Fh), requires_grad=False)
-            self.Fh2 = torch.nn.Parameter(self.Fhc * self.Fh, requires_grad=False)
-            self.Fhc = torch.nn.Parameter(self.Fhc, requires_grad=False)
-            self.Fh2 = torch.nn.Parameter(self.Fh2, requires_grad=False)
+
+
+class Upsampling(Downsampling):
+    r"""
+    Upsampling operator.
+
+    This operator performs the operation
+
+    .. math::
+        y = h^T * S^T (x)
+
+    where :math:`S^T` is the adjoint of the subsampling operator and :math:`h` is a low-pass filter.
+
+    :param torch.Tensor, str, None filter: Upsampling filter. It can be ``'gaussian'``, ``'bilinear'``, ``'bicubic'``,
+        ``'sinc'`` or a custom ``torch.Tensor`` filter. If ``None``, no filtering is applied.
+    :param tuple[int] img_size: size of the output image
+    :param int factor: upsampling factor
+    :param str padding: options are ``'circular'``, ``'replicate'`` and ``'reflect'``.
+    :param torch.device, str device: Device on which the physics' buffers will be created. To change the device of the physics, please use ``physics.to(device)``.
+    """
+
+    def __init__(
+        self,
+        img_size: tuple[int, ...],
+        filter: Tensor | str = None,
+        factor: int = 2,
+        padding: str = "circular",
+        device: torch.device | str = "cpu",
+        **kwargs,
+    ):
+        if padding == "valid":  # pragma: no cover
+            raise ValueError(
+                "Padding 'valid' is not supported for Upsampling operator."
+            )
+
+        super().__init__(
+            img_size=img_size,
+            filter=filter,
+            factor=factor,
+            padding=padding,
+            device=device,
+            **kwargs,
+        )
+
+    def A(self, x: Tensor, **kwargs) -> Tensor:
+        return super().A_adjoint(x, **kwargs)
+
+    def A_adjoint(self, y: Tensor, **kwargs) -> Tensor:
+        return super().A(y, **kwargs)
+
+    def prox_l2(self, z: Tensor, y: Tensor, gamma: float, **kwargs) -> Tensor:
+        return super().prox_l2(z, y, gamma, **kwargs)
 
 
 class Blur(LinearPhysics):
@@ -218,13 +455,14 @@ class Blur(LinearPhysics):
     where :math:`*` denotes convolution and :math:`w` is a filter.
 
     :param torch.Tensor filter: Tensor of size (b, 1, h, w) or (b, c, h, w) in 2D; (b, 1, d, h, w) or (b, c, d, h, w) in 3D,
-        containing the blur filter, e.g., :func:`deepinv.physics.blur.gaussian_blur`.
+        containing the blur filter, e.g., :func:`deepinv.physics.functional.gaussian_blur`. If ``None``, a filter must be passed to the physics before calling it . (default is ``None``)
     :param str padding: options are ``'valid'``, ``'circular'``, ``'replicate'`` and ``'reflect'``.
         If ``padding='valid'`` the blurred output is smaller than the image (no padding)
         otherwise the blurred output has the same size as the image. (default is ``'valid'``).
         Only ``padding='valid'`` and  ``padding = 'circular'`` are implemented in 3D.
-    :param str device: cpu or cuda.
-
+    :param bool use_fft: whether to use FFT-based convolutions. If ``True``, it uses FFT-based convolutions which can be faster for large kernels.
+        If ``False``, it uses the standard convolution functions from ``torch.nn.functional``.
+    :param torch.device, str device: Device on which the physics' buffers will be created. When a buffer is updated via ``physics.update_parameters()``, if the current buffer is None, use the device of the incoming value, else, the incoming value is casted to the device of the current buffer. To change the device of all buffers, please use ``physics.to(device)``.
 
     .. note::
 
@@ -233,9 +471,8 @@ class Blur(LinearPhysics):
 
     .. note::
 
-        This class uses the highly optimized :func:`torch.nn.functional.conv2d` for performing the convolutions in 2D
-        and FFT for performing the convolutions in 3D as implemented in :func:`deepinv.physics.functional.conv3d_fft`.
-        It uses FFT based convolutions in 3D since :func:`torch.nn.functional.conv3d` is slow for large kernels.
+        This class performs a true convolution, not a cross-correlation as the standard convolution functions in ``torch.nn.functional``.
+        It is recommended to use ``use_fft=True`` for large filters, and ``use_fft=False`` for small filters, since FFT-based convolutions can be faster for large kernels but slower for small kernels.
 
     |sep|
 
@@ -257,13 +494,34 @@ class Blur(LinearPhysics):
 
     """
 
-    def __init__(self, filter=None, padding="valid", device="cpu", **kwargs):
-        super().__init__(**kwargs)
-        self.device = device
+    def __init__(
+        self,
+        filter: Tensor = None,
+        padding: str = "valid",
+        use_fft: bool = False,
+        device: torch.device = torch.device("cpu"),
+        **kwargs,
+    ):
+        super().__init__(**kwargs, device=device)
         self.padding = padding
-        self.update_parameters(filter=filter, **kwargs)
+        if not (isinstance(filter, Tensor) or filter is None):  # pragma: no cover
+            raise TypeError(
+                f"The filter must be a torch.Tensor or None, got filter of type {type(filter)}."
+            )
 
-    def A(self, x, filter=None, **kwargs):
+        self.register_buffer("filter", filter)
+        self.use_fft = use_fft
+        self.conv = {
+            2: dF.conv2d_fft if use_fft else dF.conv2d,
+            3: dF.conv3d_fft if use_fft else dF.conv3d,
+        }
+        self.conv_transpose = {
+            2: dF.conv_transpose2d_fft if use_fft else dF.conv_transpose2d,
+            3: dF.conv_transpose3d_fft if use_fft else dF.conv_transpose3d,
+        }
+        self.to(device)
+
+    def A(self, x: Tensor, filter: Tensor = None, **kwargs) -> Tensor:
         r"""
         Applies the filter to the input image.
 
@@ -271,15 +529,22 @@ class Blur(LinearPhysics):
         :param torch.Tensor filter: Filter :math:`w` to be applied to the input image.
             If not ``None``, it uses this filter instead of the one defined in the class, and
             the provided filter is stored as the current filter.
+        :raises ValueError: if the input tensor does not have 4 or 5 dimensions.
         """
         self.update_parameters(filter=filter, **kwargs)
 
-        if x.dim() == 4:
-            return conv2d(x, filter=self.filter, padding=self.padding)
-        elif x.dim() == 5:
-            return conv3d_fft(x, filter=self.filter, padding=self.padding)
+        if self.filter is None:
+            raise ValueError("self.filter is None, provide a filter when calling A.")
 
-    def A_adjoint(self, y, filter=None, **kwargs):
+        dim = (
+            x.dim() - 2
+        )  # get the spatial dimensions to select the right convolution function
+        if dim in [2, 3]:  # either 2D or 3D convolution
+            return self.conv[dim](x, filter=self.filter, padding=self.padding)
+        else:
+            raise ValueError(f"Expected Tensor dimension to be 4 or 5, is {x.dim()}")
+
+    def A_adjoint(self, y: Tensor, filter: Tensor = None, **kwargs) -> Tensor:
         r"""
         Adjoint operator of the blur operator.
 
@@ -287,27 +552,22 @@ class Blur(LinearPhysics):
         :param torch.Tensor filter: Filter :math:`w` to be applied to the input image.
             If not ``None``, it uses this filter instead of the one defined in the class, and
             the provided filter is stored as the current filter.
+        :raises ValueError: if the input tensor does not have 4 or 5 dimensions.
         """
         self.update_parameters(filter=filter, **kwargs)
 
-        if y.dim() == 4:
-            return conv_transpose2d(y, filter=self.filter, padding=self.padding)
-        elif y.dim() == 5:
-            return conv_transpose3d_fft(y, filter=self.filter, padding=self.padding)
-
-    def update_parameters(self, filter=None, **kwargs):
-        r"""
-        Updates the current filter.
-
-        :param torch.Tensor filter: New filter to be applied to the input image.
-        """
-        if filter is not None:
-            self.filter = torch.nn.Parameter(
-                filter.to(self.device), requires_grad=False
+        if self.filter is None:
+            raise ValueError(
+                "self.filter is None, provide a filter when calling A_adjoint."
             )
 
-        if hasattr(self.noise_model, "update_parameters"):
-            self.noise_model.update_parameters(**kwargs)
+        dim = (
+            y.dim() - 2
+        )  # get the spatial dimensions to select the right convolution function
+        if dim in [2, 3]:  # either 2D or 3D convolution
+            return self.conv_transpose[dim](y, filter=self.filter, padding=self.padding)
+        else:
+            raise ValueError(f"Expected Tensor dimension to be 4 or 5, is {y.dim()}")
 
 
 class BlurFFT(DecomposablePhysics):
@@ -326,12 +586,14 @@ class BlurFFT(DecomposablePhysics):
     Blur operator based on ``torch.fft`` operations, which assumes a circular padding of the input, and allows for
     the singular value decomposition via ``deepinv.Physics.DecomposablePhysics`` and has fast pseudo-inverse and prox operators.
 
+    .. warning::
+        The FFT computations can lead to small numerical errors, which may result in negative values in the output even when the input is non-negative.
+        If used in combination with :class:`deepinv.physics.PoissonNoise`, it is recommended to set ``clip_positive=True`` in the noise model to avoid runtime errors.
 
-
-    :param tuple img_size: Input image size in the form (C, H, W).
-    :param torch.Tensor filter: torch.Tensor of size (1, c, h, w) containing the blur filter with h<=H, w<=W and c=1 or c=C e.g.,
-        :func:`deepinv.physics.blur.gaussian_blur`.
-    :param str device: cpu or cuda
+    :param tuple img_size: Input image size in the form `(C, H, W)`.
+    :param torch.Tensor filter: torch.Tensor of size `(1, c, h, w)` containing the blur filter with h<=H, w<=W and c=1 or c=C e.g.,
+        :func:`deepinv.physics.functional.gaussian_blur`. If ``None``, a filter must be passed to the physics before calling it . (default is ``None``)
+    :param torch.device, str device: Device on which the physics' buffers will be created. If a buffer is updated via ``physics.update_parameters()``, if not None, it will be automatically casted to the device of the replaced buffer, else, use the device of the provided value. To change the device of all buffers, please use ``physics.to(device)``.
 
     |sep|
 
@@ -353,83 +615,186 @@ class BlurFFT(DecomposablePhysics):
                   [0.0000, 0.0000, 0.0000]]]])
     """
 
-    def __init__(self, img_size, filter=None, device="cpu", **kwargs):
-        super().__init__(**kwargs)
-        self.device = device
+    def __init__(
+        self,
+        img_size: tuple[int, ...],
+        filter: Tensor | None = None,
+        device: str | torch.device = "cpu",
+        **kwargs,
+    ):
+        super().__init__(device=device, **kwargs)
         self.img_size = img_size
-        self.update_parameters(filter=filter, **kwargs)
+        if not (isinstance(filter, Tensor) or filter is None):  # pragma: no cover
+            raise TypeError(
+                f"The filter must be a torch.Tensor or None, got filter of type {type(filter)}."
+            )
 
-    def A(self, x, filter=None, **kwargs):
-        self.update_parameters(filter, **kwargs)
-        return super().A(x)
+        filter_parameters = self.get_filter_parameters(
+            img_size=img_size, filter=filter, device=device
+        )
+        self.register_buffer("filter", filter_parameters["filter"])
+        self.register_buffer("angle", filter_parameters["angle"])
+        self.register_buffer("mask", filter_parameters["mask"])
 
-    def A_adjoint(self, x, filter=None, **kwargs):
-        self.update_parameters(filter, **kwargs)
-        return super().A_adjoint(x)
+        self.to(device)
 
-    def V_adjoint(self, x):
+    def A(self, x: Tensor, filter: Tensor | None = None, **kwargs) -> Tensor:
+
+        if self.filter is None and filter is None:
+            raise ValueError("self.filter is None, provide a filter when calling A.")
+
+        # updating the parameters is already handled in DecomposablePhysics.A
+        return super().A(x, filter=filter)
+
+    def A_adjoint(self, x: Tensor, filter: Tensor | None = None, **kwargs) -> Tensor:
+
+        if self.filter is None and filter is None:
+            raise ValueError(
+                "self.filter is None, provide a filter when calling A_adjoint."
+            )
+
+        # updating the parameters is already handled in DecomposablePhysics.A_adjoint
+        return super().A_adjoint(x, filter=filter)
+
+    def V_adjoint(self, x: Tensor) -> Tensor:
         return torch.view_as_real(
             fft.rfft2(x, norm="ortho")
         )  # make it a true SVD (see J. Romberg notes)
 
-    def U(self, x):
+    def U(self, x: Tensor) -> Tensor:
         return fft.irfft2(
             torch.view_as_complex(x) * self.angle,
             norm="ortho",
             s=self.img_size[-2:],
         )
 
-    def U_adjoint(self, x):
+    def U_adjoint(self, x: Tensor) -> Tensor:
         return torch.view_as_real(
             fft.rfft2(x, norm="ortho") * torch.conj(self.angle)
         )  # make it a true SVD (see J. Romberg notes)
 
-    def V(self, x):
+    def V(self, x: Tensor) -> Tensor:
         return fft.irfft2(torch.view_as_complex(x), norm="ortho", s=self.img_size[-2:])
 
-    def update_parameters(self, filter=None, **kwargs):
+    @staticmethod
+    def get_filter_parameters(
+        img_size: tuple[int, ...], filter: Tensor, device: torch.device | str = "cpu"
+    ) -> dict[str, torch.Tensor]:
+        r"""
+        Create filter parameters for BlurFFT operator.
+
+        :param tuple[int] img_size: size of the input image `(C, H, W)`.
+        :param torch.Tensor filter: Filter to be applied to the input image.
+        :param torch.device, str device: Device where the filter tensor will be created.
+        """
+
+        parameters = {}
+
+        if filter is not None and isinstance(filter, Tensor):
+            filter = filter.to(device)
+            if img_size[0] > filter.shape[1]:
+                filter = filter.repeat(1, img_size[0], 1, 1)
+            mask = dF.filter_fft(filter, img_size, dims=(-2, -1), real_fft=True)
+            angle = torch.angle(mask)
+            mask = torch.abs(mask).unsqueeze(-1)
+            mask = torch.cat([mask, mask], dim=-1)
+
+            parameters = {
+                "filter": filter,
+                "angle": torch.exp(1.0j * angle),  # phase: e^{i*angle}
+                "mask": mask,
+            }
+        else:
+            parameters["filter"] = None
+            parameters["angle"] = None
+            parameters["mask"] = None
+
+        return parameters
+
+    def update_parameters(self, filter: Tensor | None = None, **kwargs):
         r"""
         Updates the current filter.
 
         :param torch.Tensor filter: New filter to be applied to the input image.
         """
-        if filter is not None:
-            if self.img_size[0] > filter.shape[1]:
-                filter = filter.repeat(1, self.img_size[0], 1, 1)
-            self.filter = torch.nn.Parameter(filter, requires_grad=False).to(
-                self.device
-            )
 
-            mask = filter_fft_2d(filter, self.img_size).to(self.device)
-            self.angle = torch.angle(mask)
-            self.angle = torch.exp(-1.0j * self.angle).to(self.device)
-            mask = torch.abs(mask).unsqueeze(-1)
-            mask = torch.cat([mask, mask], dim=-1)
-            self.mask = torch.nn.Parameter(mask, requires_grad=False)
+        device = None
 
-        if hasattr(self.noise_model, "update_parameters"):
-            self.noise_model.update_parameters(**kwargs)
+        # self.filter can be None after initialization
+        if self.filter is None:
+            if isinstance(filter, Tensor):
+                device = filter.device
+
+                # NOTE: to properly handle self._device_holder, which tracks the
+                # deprecated self.device property.
+                # When self.device is no longer supported, this line can be removed
+                # as no "implicit" device will be tied to self when self.filter is None.
+                self.to(device)
+
+            # elif filter is None:
+            #   `self.get_filter_parameters` will return
+            #   parameters with None values
+            #   so no update is performed and device is not needed
+
+        elif isinstance(self.filter, Tensor):
+            if isinstance(filter, Tensor):
+                if self.filter.device != filter.device:
+                    warn(
+                        "The provided ``filter`` is on a different device than the current filter ``self.filter``. The current underlying self.filter.device={self.filter.device} will be used.",
+                        stacklevel=2,
+                    )
+            device = self.filter.device
+
+        filter_parameters = self.get_filter_parameters(
+            img_size=self.img_size, filter=filter, device=device
+        )
+
+        # In BlurFFT.A, `update_parameters` is called from DecomposablePhysics.A
+        # with mask=None if not specified otherwise by user.
+        # Pop "mask" from kwargs if kwargs.get("mask") is None to avoid overwriting
+        # filter_parameters["mask"] with None
+        if kwargs.get("mask") is None and "mask" in kwargs:
+            kwargs.pop("mask")
+
+        super().update_parameters(**filter_parameters)
 
 
 class SpaceVaryingBlur(LinearPhysics):
     r"""
+    Space varying blur via product-convolution.
 
-    Implements a space varying blur via product-convolution.
-
-    This operator performs
+    If ``mask_first=True`` (default), this linear operator performs
 
     .. math::
 
         y = \sum_{k=1}^K h_k \star (w_k \odot x)
 
+    whereas if ``mask_first=False``, the multipliers are applied after the convolutions, i.e.
+
+    .. math::
+
+        y = \sum_{k=1}^K w_k \odot (h_k \star x)
+
     where :math:`\star` is a convolution, :math:`\odot` is a Hadamard product,  :math:`w_k` are multipliers :math:`h_k` are filters.
 
-    :param torch.Tensor w: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). b in {1, B} and c in {1, C}
-    :param torch.Tensor h: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). b in {1, B} and c in {1, C}, h<=H and w<=W.
-    :param padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
+    .. tip::
+
+        A comparison between both models can be found in :footcite:t:`denis2011fast`.
+
+    :param torch.Tensor filters: Filters :math:`h_k`. Tensor of size `(B, C, K, h, w)` where
+        `B` is the batch size, `C` the number of channels, `K` the number of filters, `h` and `w` the filter height and width which
+        should be smaller or equal than the image :math:`x` height and width respectively.
+    :param torch.Tensor multipliers: Multipliers :math:`w_k`. Tensor of size `(B, C, K, H, W)` where
+        `B` is the batch size, `C` the number of channels, `K` the number of multipliers, `H` and `W` the image :math:`x` height and width.
+        If ``mask_first=False`` and ``padding='valid'``, the spatial size of the multipliers should match the size of the
+        convolution output instead, i.e. `(B, C, K, H-h+1, W-w+1)`.
+    :param str padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
         If ``padding = 'valid'`` the blurred output is smaller than the image (no padding),
         otherwise the blurred output has the same size as the image.
-    :param str device: cpu or cuda
+    :param bool use_fft: whether to use FFT-based convolutions. If ``True``, it uses FFT-based convolutions which can be faster for large kernels.
+    :param bool mask_first: whether the multipliers :math:`w_k` are applied before (``True``, default) or after
+        (``False``) the convolutions.
+    :param torch.device, str device: Device on which the physics' buffers will be created. If a buffer is updated via ``physics.update_parameters()``, if not None, it will be automatically casted to the device of the replaced buffer, else, use the device of the provided value. To change the device of all buffers, please use ``physics.to(device)``.
 
     |sep|
 
@@ -454,11 +819,24 @@ class SpaceVaryingBlur(LinearPhysics):
 
     """
 
-    def __init__(self, filters=None, multipliers=None, padding=None, **kwargs):
-        super().__init__(**kwargs)
-        self.method = "product_convolution2d"
-        if self.method == "product_convolution2d":
-            self.update_parameters(filters, multipliers, padding, **kwargs)
+    def __init__(
+        self,
+        filters: Tensor = None,
+        multipliers: Tensor = None,
+        padding: str = "valid",
+        use_fft: bool = False,
+        mask_first: bool = True,
+        device: torch.device | str = "cpu",
+        **kwargs,
+    ):
+        super().__init__(device=device, **kwargs)
+
+        self.register_buffer("filters", filters)
+        self.register_buffer("multipliers", multipliers)
+        self.padding = padding
+        self.use_fft = use_fft
+        self.mask_first = mask_first
+        self.to(device)
 
     def A(
         self, x: Tensor, filters=None, multipliers=None, padding=None, **kwargs
@@ -469,241 +847,539 @@ class SpaceVaryingBlur(LinearPhysics):
         It can receive new parameters  :math:`w_k`, :math:`h_k` and padding to be used in the forward operator, and stored
         as the current parameters.
 
-        :param torch.Tensor filters: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). b in {1, B} and c in {1, C}
-        :param torch.Tensor multipliers: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). b in {1, B} and c in {1, C}, h<=H and w<=W
+        :param torch.Tensor filters: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`, :math:`h\leq H` and :math:`w\leq W`.
+        :param torch.Tensor multipliers: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`
         :param padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
             If `padding = 'valid'` the blurred output is smaller than the image (no padding),
             otherwise the blurred output has the same size as the image.
         :param str device: cpu or cuda
         """
-        if self.method == "product_convolution2d":
-            self.update_parameters(filters, multipliers, padding, **kwargs)
-
-            return product_convolution2d(
-                x, self.multipliers, self.filters, self.padding
-            )
-        else:
-            raise NotImplementedError("Method not implemented in product-convolution")
+        self.update_parameters(filters, multipliers, padding, **kwargs)
+        return dF.product_convolution2d(
+            x,
+            self.multipliers,
+            self.filters,
+            self.padding,
+            use_fft=self.use_fft,
+            mask_first=self.mask_first,
+        )
 
     def A_adjoint(
-        self, y: Tensor, filters=None, multipliers=None, padding=None, **kwargs
-    ) -> torch.Tensor:
+        self,
+        y: Tensor,
+        filters: Tensor = None,
+        multipliers: Tensor = None,
+        padding: str = None,
+        **kwargs,
+    ) -> Tensor:
         r"""
         Applies the adjoint operator.
 
         It can receive new parameters :math:`w_k`, :math:`h_k` and padding to be used in the forward operator, and stored
         as the current parameters.
 
-        :param torch.Tensor h: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). b in {1, B} and c in {1, C}, h<=H and w<=W
-        :param torch.Tensor w: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). b in {1, B} and c in {1, C}
-        :param padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
+        :param torch.Tensor filters: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`, :math:`h\leq H` and :math:`w\leq W`.
+        :param torch.Tensor multipliers: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`
+        :param str padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
             If `padding = 'valid'` the blurred output is smaller than the image (no padding),
             otherwise the blurred output has the same size as the image.
-        :param str device: cpu or cuda
         """
-        if self.method == "product_convolution2d":
-            self.update_parameters(
-                filters=filters, multipliers=multipliers, padding=padding, **kwargs
-            )
+        self.update_parameters(
+            filters=filters, multipliers=multipliers, padding=padding, **kwargs
+        )
+        return dF.product_convolution2d_adjoint(
+            y,
+            self.multipliers,
+            self.filters,
+            self.padding,
+            use_fft=self.use_fft,
+            mask_first=self.mask_first,
+        )
 
-            return product_convolution2d_adjoint(
-                y, self.multipliers, self.filters, self.padding
-            )
-        else:
-            raise NotImplementedError("Method not implemented in product-convolution")
-
-    def update_parameters(self, filters=None, multipliers=None, padding=None, **kwargs):
+    def update_parameters(
+        self,
+        filters: Tensor = None,
+        multipliers: Tensor = None,
+        padding: str = None,
+        **kwargs,
+    ):
         r"""
         Updates the current parameters.
 
-        :param torch.Tensor filters: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). b in {1, B} and c in {1, C}
-        :param torch.Tensor multipliers: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). b in {1, B} and c in {1, C}, h<=H and w<=W
+        :param torch.Tensor filters: Filters :math:`h_k`. Tensor of size (b, c, K, h, w). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`, :math:`h\leq H` and :math:`w\leq W`.
+        :param torch.Tensor multipliers: Multipliers :math:`w_k`. Tensor of size (b, c, K, H, W). :math:`b \in \{1, B\}` and :math:`c \in \{1, C\}`
         :param padding: options = ``'valid'``, ``'circular'``, ``'replicate'``, ``'reflect'``.
         """
-        if filters is not None:
-            self.filters = torch.nn.Parameter(filters, requires_grad=False)
-        if multipliers is not None:
-            self.multipliers = torch.nn.Parameter(multipliers, requires_grad=False)
         if padding is not None:
             self.padding = padding
 
+        super().update_parameters(filters=filters, multipliers=multipliers, **kwargs)
 
-def gaussian_blur(sigma=(1, 1), angle=0):
+
+class TiledSpaceVaryingBlur(TiledMixin2d, LinearPhysics):
     r"""
-    Gaussian blur filter.
+    Space-varying blur using local convolutions on overlapping tiles.
 
-    Defined as
+    This forward operator performs the space-varying blur using local convolutions on overlapping patches (tiles) of the image.
+    The resulting image is then reconstructed using a smooth blending of the overlapping patches (`blending_mode`).
 
-    .. math::
-        \begin{equation*}
-            G(x, y) = \frac{1}{2\pi\sigma_x\sigma_y} \exp{\left(-\frac{x'^2}{2\sigma_x^2} - \frac{y'^2}{2\sigma_y^2}\right)}
-        \end{equation*}
-
-    where :math:`x'` and :math:`y'` are the rotated coordinates obtained by rotating $(x, y)$ around the origin
-    by an angle :math:`\theta`:
+    Given an input image :math:`x`, with ``mask_first=False`` (default), this linear operator performs
 
     .. math::
 
-        \begin{align*}
-            x' &= x \cos(\theta) - y \sin(\theta) \\
-            y' &= x \sin(\theta) + y \cos(\theta)
-        \end{align*}
+        y = \sum_{k=1}^K w_k \odot (h_k \star x).
 
-    with :math:`\sigma_x` and :math:`\sigma_y`  the standard deviations along the :math:`x'` and :math:`y'` axes.
+    whereas if ``mask_first=True``, the multipliers are applied before the convolutions:
 
+    .. math::
 
-    :param float, tuple[float] sigma: standard deviation of the gaussian filter. If sigma is a float the filter is isotropic, whereas
-        if sigma is a tuple of floats (sigma_x, sigma_y) the filter is anisotropic.
-    :param float angle: rotation angle of the filter in degrees (only useful for anisotropic filters)
+        y = \sum_{k=1}^K h_k \star (w_k \odot x).
+
+    where :math:`\star` is a convolution, :math:`\odot` is a Hadamard product, :math:`w_k` are smooth masks defining the tiles and forming a partition of unity, and :math:`h_k` are filters.
+    When the image size is not compatible with `patch_size` and `stride`, the image is padded with zeros to fit an integer number of patches and the extra padding is removed afterwards automatically.
+
+    The number of patches (tiles) :math:`K` is determined by the `patch_size` and `stride` parameters: it is the product of the number of patches along each spatial dimension.
+    A helper class method `num_filters(img_size, patch_size, stride)` is provided to compute the number of filters needed for a given image size, patch size and stride.
+
+    .. note::
+
+        For simplicity, we also provide the generator class :class:`deepinv.physics.generator.TiledBlurGenerator` to generate the filters, for example during training.
+
+    .. note::
+
+        This class supports both FFT-based convolutions and direct convolutions, see :func:`deepinv.physics.functional.conv2d_fft` and :func:`deepinv.physics.functional.conv2d`.
+        FFT-based convolutions are typically faster for large filters. This can be selected via the `use_fft` parameter (default: `True`).
+
+    .. note::
+
+        This class supports broadcasting between the batch and channel dimensions of the filters and the input image.
+        See :func:`deepinv.physics.functional.conv2d` for more details.
+
+    :param torch.Tensor, None filters: Filters :math:`h_k`. Tensor of size `(B, C, K, h, w)` where
+        `B` is the batch size, `C` the number of channels, `K` the number of filters, `h` and `w` the filter height and width which should be smaller or equal than the image :math:`x` height and width respectively.
+        If `None`, filters must be provided during the forward pass.
+    :param str blending_mode: Blending mode for overlapping patches. Options are `'bump'` (default) and `'linear'`.
+    :param int, tuple[int, int] patch_size: Size of the patches (tiles). If `int`, the same size is used for both spatial dimensions.
+    :param int, tuple[int, int], None stride: Stride between patches. Defaults to half the patch size.
+    :param bool use_fft: Use FFT-based rather than direct convolutions. Default: ``True``.
+    :param torch.device, str device: Device for the filters and blending weights.
+    :param torch.dtype, str dtype: Data type for the filters and blending weights.
+    :param bool mask_first: Apply the weights before (``True``) or after (``False``, default) convolution. Use ``True`` for filters indexed by source position, such as PSFs measured from point sources, and ``False`` for filters indexed by output position. Unlike :class:`SpaceVaryingBlur`, this class defaults to ``False``.
+
+    |sep|
+
+    .. note::
+
+        This class only supports `'valid'` padding. An input of size `(H, W)` and filters of size `(h, w)` produce an output of size `(H-h+1, W-w+1)` in both modes.
+        With ``mask_first=True``, full convolution outputs are accumulated across tile boundaries before the global valid crop.
+
+    |sep|
+
+    :Examples:
+
+    >>> import torch
+    >>> from deepinv.physics import TiledSpaceVaryingBlur
+    >>> from deepinv.physics.generator import MotionBlurGenerator, TiledBlurGenerator
+    >>> import deepinv as dinv
+    >>> img_size = (256, 256)
+    >>> patch_size = (64, 64)
+    >>> stride = (32, 32)
+    >>> x = dinv.utils.load_example(
+    ...        "butterfly.png", img_size=img_size, resize_mode="resize"
+    ...    )
+    >>> psf_generator = MotionBlurGenerator(psf_size=(31, 31))
+    >>> generator = TiledBlurGenerator(
+    ...     psf_generator=psf_generator,
+    ...     patch_size=patch_size,
+    ...     stride=stride,
+    ... )
+    >>> filters = generator.step(batch_size=1, img_size=img_size)["filters"]
+    >>> physics = TiledSpaceVaryingBlur(patch_size=patch_size, stride=stride)
+    >>> y = physics(x, filters=filters)
+    >>> print(x.shape, y.shape)
+    torch.Size([1, 3, 256, 256]) torch.Size([1, 3, 226, 226])
+    >>> dinv.utils.plot([x, y], titles=["Original", "Blurred"])   # doctest: +SKIP
     """
+
+    def __init__(
+        self,
+        filters: Tensor = None,
+        patch_size: int | tuple[int, int] = None,
+        stride: int | tuple[int, int] = None,
+        blending_mode: str = "bump",
+        use_fft: bool = True,
+        device: torch.device | str = "cpu",
+        dtype: str | torch.dtype = torch.float32,
+        mask_first: bool = False,
+        **kwargs,
+    ):
+        super().__init__(
+            patch_size=patch_size, stride=stride, pad_if_needed=True, **kwargs
+        )
+        # Always use pad_if_needed=True to ensure that the image is padded to fit an integer number of patches, and the extra padding is removed automatically after processing.
+
+        try:
+            from einops import rearrange
+        except ImportError:
+            raise ImportError(
+                "einops is required for TiledSpaceVaryingBlur. Please install it via 'pip install einops'."
+            )
+
+        self.rearrange = rearrange
+        self._dynamic_img_size = None  # To track image size changes
+        self._dynamic_psf_size = (
+            filters.shape[-2:] if filters is not None else None
+        )  # To track psf size changes
+
+        self.use_fft = use_fft
+        self.conv2d_fn = dF.conv2d if not use_fft else dF.conv2d_fft
+        self.conv2d_adjoint_fn = (
+            dF.conv_transpose2d if not use_fft else dF.conv_transpose2d_fft
+        )
+        self.blending_mode = blending_mode
+        self.mask_first = mask_first
+
+        self.register_buffer("filters", filters)
+        self.register_buffer("multipliers", None)
+        self.to(device=device, dtype=dtype)
+
+    def A(self, x: Tensor, filters: Tensor = None, **kwargs) -> torch.Tensor:
+        r"""
+        Applies the space varying blur operator to the input image.
+
+        :param torch.Tensor x: input image.
+        :param torch.Tensor filters: Filters :math:`h_k`.
+
+        :return: torch.Tensor: Space varying blurred image.
+        """
+        img_size = x.shape[-2:]
+        self.update_parameters(filters, img_size=img_size, device=x.device, **kwargs)
+        w = self.multipliers  # (B, C, K, H, W)
+        h = self.filters  # (B, C, K, h, w)
+        h_size = h.shape[-2:]
+        pad = self._get_pad(h_size)
+
+        # Extract patches: (B, C, K1, K2, P1, P2)
+        patches = self.image_to_patches(x, pad=(0, 0, 0, 0) if self.mask_first else pad)
+        n_rows, n_cols = patches.size(2), patches.size(3)
+        if n_rows * n_cols != h.size(2):
+            raise ValueError(
+                f"The total number of patches must be equal to the number of PSFs, "
+                f"got {n_rows * n_cols} and {h.size(2)}"
+            )
+
+        # Flatten K1 and K2 to: (B, C, K, P1, P2)
+        patches = patches.flatten(2, 3)
+
+        if self.mask_first:
+            patches = patches * w
+
+        B, C = patches.shape[:2]
+        h = dF.convolution._prepare_filter_for_grouped(h, B=B, C=C)
+        convolution = self.conv2d_fn
+        if self.mask_first:
+            # Full convolution is a transposed valid convolution with a flipped filter.
+            h = h.flip((-2, -1))
+            convolution = self.conv2d_adjoint_fn
+        result = convolution(
+            self.rearrange(patches, "b c k h w -> (b k) c h w").contiguous(),
+            self.rearrange(h, "b c k h w -> (b k) c h w").contiguous(),
+            padding="valid",
+        )
+        result = self.rearrange(
+            result, "(b k) c h w -> b c k h w", b=patches.size(0), k=h.size(2)
+        )
+        if not self.mask_first:
+            result = result * w
+
+        B, C, K, H, W = result.size()
+        result = self.patches_to_image(
+            result.view(B, C, n_rows, n_cols, H, W),
+            img_size=None if self.mask_first else img_size,
+        )
+
+        # Remove pad
+        if self.mask_first:
+            return result[..., h_size[0] - 1 : img_size[0], h_size[1] - 1 : img_size[1]]
+        result = self._crop(result, pad)
+        return result
+
+    def A_adjoint(
+        self,
+        y: Tensor,
+        filters: Tensor = None,
+        **kwargs,
+    ) -> Tensor:
+        r"""
+        Applies the adjoint operator.
+
+        :param torch.Tensor y: blurry image :math:`y`. Tensor of size `(B, C, H', W')`.
+        :param torch.Tensor filters: Filters :math:`h_k`. Tensor of size `(b, c, K, h, w)`.
+
+        :return: torch.Tensor: Adjoint result.
+        """
+        if filters is None:
+            filters = self.filters
+
+        # Infer original image size from y and filters, since the padding is 'valid'
+        h_size = filters.shape[-2:]
+        original_img_size = _add_tuple(y.shape[-2:], _add_tuple(h_size, (-1, -1)))
+
+        self.update_parameters(
+            filters=filters,
+            img_size=original_img_size,
+            device=y.device,
+            dtype=y.dtype,
+            **kwargs,
+        )
+
+        w = self.multipliers  # (B, C, K, H, W)
+        h = self.filters  # (B, C, K, h, w)
+
+        pad = self._get_pad(h_size)
+        if self.mask_first:
+            # Embed the valid output in the full overlap-add grid, then gather each tile's response.
+            compatible_size = self.get_compatible_img_size(original_img_size)
+            full_pad = (
+                h_size[1] - 1,
+                compatible_size[1] - original_img_size[1] + h_size[1] - 1,
+                h_size[0] - 1,
+                compatible_size[0] - original_img_size[0] + h_size[0] - 1,
+            )
+            y = self._pad(y, full_pad)
+            patches = y.unfold(
+                2, self.patch_size[0] + h_size[0] - 1, self.stride[0]
+            ).unfold(3, self.patch_size[1] + h_size[1] - 1, self.stride[1])
+        else:
+            y = self._pad(y, pad)
+            patches = self.image_to_patches(y)
+        n_rows, n_cols = patches.size(2), patches.size(3)
+        if n_rows * n_cols != h.size(2):
+            raise ValueError(
+                f"The total number of patches must be equal to the number of PSFs, "
+                f"got {n_rows * n_cols} and {h.size(2)}"
+            )
+
+        patches = patches.flatten(2, 3)
+        if not self.mask_first:
+            patches = patches * w
+        B, C = patches.shape[:2]
+        h = dF.convolution._prepare_filter_for_grouped(h, B=B, C=C)
+        convolution = self.conv2d_adjoint_fn
+        if self.mask_first:
+            h = h.flip((-2, -1))
+            convolution = self.conv2d_fn
+        result = convolution(
+            self.rearrange(patches, "b c k h w -> (b k) c h w").contiguous(),
+            self.rearrange(h, "b c k h w -> (b k) c h w").contiguous(),
+            padding="valid",
+        )
+
+        result = self.rearrange(result, "(b k) c h w -> b c k h w", b=B, k=h.size(2))
+        if self.mask_first:
+            result = result * w
+
+        # Reconstruct image using overlapping patches
+        B, C, _, H, W = result.size()
+        result = self.patches_to_image(
+            result.view(B, C, n_rows, n_cols, H, W),
+        )
+
+        if not self.mask_first:
+            result = self._crop(result, pad)
+
+        # crop due to padding for fitting integer number of patches
+        result = result[..., : original_img_size[-2], : original_img_size[-1]]
+
+        return result
+
+    def update_parameters(
+        self,
+        filters: Tensor = None,
+        img_size: int | tuple[int, int] = None,
+        device: torch.device = None,
+        dtype: torch.dtype = torch.float32,
+        **kwargs,
+    ):
+        if filters is not None and isinstance(filters, Tensor):
+            self.register_buffer("filters", filters.to(device))
+            self._dynamic_psf_size = filters.shape[-2:]
+
+        # Only generate multipliers if the image size changed
+        if getattr(self, "multipliers", None) is None or (
+            img_size is not None and img_size != self._dynamic_img_size
+        ):
+            multipliers = dF.generate_tiled_multipliers(
+                self.get_compatible_img_size(img_size),
+                self.patch_size,
+                self.stride,
+                mode=self.blending_mode,
+                device=device,
+                dtype=dtype,
+            )
+            self.register_buffer("multipliers", multipliers)
+            self._dynamic_img_size = img_size
+
+        super().update_parameters(**kwargs)
+
+    @staticmethod
+    def num_filters(
+        img_size: tuple[int, int],
+        patch_size: tuple[int, int],
+        stride: tuple[int, int] = None,
+    ) -> tuple[int, int]:
+        r"""
+        Computes the number of filters (tiles) required for a given image size, patch size and stride.
+        Can be used to determine the required number of filters when instantiating the class.
+
+        :param tuple[int, int] img_size: Image size `(H, W)`.
+        :param tuple[int, int] patch_size: Patch size `(h, w)`.
+        :param tuple[int, int] stride: Stride size `(sh, sw)`. If `None`, it is set equal to `patch_size // 2` (default).
+        :return: Number of filters (tiles) required in each spatial dimension.
+        """
+        img_size = _as_pair(img_size)
+        patch_size, stride = _resolve_tiling_params(patch_size, stride)
+        pad = _compute_needed_pad(img_size, patch_size, stride)
+        compatible_size = _add_tuple(img_size, pad)
+        n_h = (compatible_size[0] - patch_size[0]) // stride[0] + 1
+        n_w = (compatible_size[1] - patch_size[1]) // stride[1] + 1
+
+        return n_h, n_w
+
+    @staticmethod
+    def _get_pad(filter_size: tuple[int, int]) -> tuple[int, int]:
+        r"""
+        Computes padding from the filters size: (left, right, top, bottom).
+        """
+        h, w = filter_size
+
+        left = w // 2
+        right = w - left - 1
+        top = h // 2
+        bottom = h - top - 1
+        return (left, right, top, bottom)
+
+    @staticmethod
+    def _pad(x: Tensor, pad: tuple[int, int, int, int]) -> Tensor:
+        r"""
+        Pads the input tensor `x` with padding `pad`, in the order (left, right, top, bottom).
+        """
+        return F.pad(x, pad=pad, mode="constant", value=0)
+
+    @staticmethod
+    def _crop(x: Tensor, pad: tuple[int, int, int, int]) -> Tensor:
+        r"""
+        Removes padding from the input tensor `x` with padding `pad`, in the order (left, right, top, bottom).
+        """
+        left, right, top, bottom = pad
+        h_slice = slice(top, -bottom if bottom > 0 else None)  # top, bottom
+        w_slice = slice(left, -right if right > 0 else None)  # left, right
+        return x[..., h_slice, w_slice]
+
+
+class DownsamplingMatlab(Downsampling):
+    """Downsampling with MATLAB imresize
+
+    Downsamples with default MATLAB `imresize`, using a bicubic kernel, antialiasing and reflect padding.
+
+    Wraps `imresize` from a modified version of the `original implementation <https://github.com/sanghyun-son/bicubic_pytorch>`_.
+
+    The adjoint is computed using autograd via :func:`deepinv.physics.adjoint_function`.
+    This is because `imresize` with reciprocal of scale is not a correct adjoint.
+    Note however the adjoint is quite slow.
+
+    :param int, float factor: downsampling factor
+    :param str kernel: MATLAB kernel, supports only `cubic` for bicubic downsampling.
+    :param str padding: MATLAB padding type, supports only `reflect` for reflect padding.
+    :param bool antialiasing: whether to perform antialiasing in MATLAB downsampling.
+        Recommended to set to `True` to match MATLAB.
+    :param torch.device, str device: Device on which the physics' buffers will be created. If a buffer is updated via ``physics.update_parameters()``, if not None, it will be automatically casted to the device of the replaced buffer, else, use the device of the provided value. To change the device of all buffers, please use ``physics.to(device)``.
+    """
+
+    def __init__(
+        self,
+        factor: int | float = 2,
+        kernel: str = "cubic",
+        padding: str = "reflect",
+        antialiasing: bool = True,
+        device: torch.device | str = "cpu",
+        **kwargs,
+    ):
+        super().__init__(filter=None, factor=factor, device=device, **kwargs)
+
+        self.kernel = kernel
+        self.padding = padding
+        self.antialiasing = antialiasing
+
+    def A(self, x: Tensor, factor: int | float = None, **kwargs) -> Tensor:
+        """Downsample forward operator
+
+        :param torch.Tensor x: input image
+        :param int, float factor: downsampling factor. If not `None`, use this factor and store it as current factor.
+        """
+        self.update_parameters(factor=factor, device=x.device, **kwargs)
+        # Clone because of in-place ops
+        return dF.imresize_matlab(
+            x.clone(),
+            scale=1 / self.factor,
+            antialiasing=self.antialiasing,
+            kernel=self.kernel,
+            padding_type=self.padding,
+        )
+
+    def A_adjoint(self, y: Tensor, factor: int | float = None, **kwargs) -> Tensor:
+        """Downsample adjoint operator via autograd.
+
+        :param torch.Tensor y: input measurement
+        :param int, float factor: downsampling factor. If not `None`, use this factor and store it as current factor.
+        """
+        self.update_parameters(factor=factor, device=y.device, **kwargs)
+
+        adj = adjoint_function(
+            self.A,
+            (*y.shape[:2], y.shape[-2] * self.factor, y.shape[-1] * self.factor),
+            device=y.device,
+            dtype=y.dtype,
+        )
+        return adj(y)
+
+
+@_deprecated_func_replaced_by(dF.gaussian_blur, redirect=False, since="0.4.1")
+def gaussian_blur(
+    sigma: float | tuple[float, ...] = (1, 1),
+    angle: float = 0,
+    device: torch.device | str = "cpu",
+) -> Tensor:
+    # Match the old signature where gaussian_blur only produces 2D filters
     if isinstance(sigma, (int, float)):
         sigma = (sigma, sigma)
-
-    s = max(sigma)
-    c = int(s / 0.3 + 1)
-    k_size = 2 * c + 1
-
-    delta = torch.arange(k_size)
-
-    x, y = torch.meshgrid(delta, delta, indexing="ij")
-    x = x - c
-    y = y - c
-    filt = (x / sigma[0]).pow(2)
-    filt += (y / sigma[1]).pow(2)
-    filt = torch.exp(-filt / 2.0)
-
-    filt = (
-        rotate(
-            filt.unsqueeze(0).unsqueeze(0),
-            angle,
-            interpolation=torchvision.transforms.InterpolationMode.BILINEAR,
-        )
-        .squeeze(0)
-        .squeeze(0)
-    )
-
-    filt = filt / filt.flatten().sum()
-
-    return filt.unsqueeze(0).unsqueeze(0)
+    return dF.gaussian_blur(psf_size=None, sigma=sigma, angle=angle, device=device)
 
 
-def kaiser_window(beta, length, device="cpu"):
-    """Return the Kaiser window of length `length` and shape parameter `beta`."""
-    if beta < 0:
-        raise ValueError("beta must be greater than 0")
-    if length < 1:
-        raise ValueError("length must be greater than 0")
-    if length == 1:
-        return torch.tensor([1.0])
-    half = (length - 1) / 2
-    n = torch.arange(length, device=device)
-    beta = torch.tensor(beta, device=device)
-    return torch.i0(beta * torch.sqrt(1 - ((n - half) / half) ** 2)) / torch.i0(beta)
+@_deprecated_func_replaced_by(dF.bilinear_filter, redirect=True, since="0.4.1")
+def bilinear_filter(
+    factor: int = 2, device: torch.device | str = "cpu"
+) -> torch.Tensor:
+    pass
 
 
-def sinc_filter(factor=2, length=11, windowed=True, device="cpu"):
-    r"""
-    Anti-aliasing sinc filter multiplied by a Kaiser window.
-
-    The kaiser window parameter is computed as follows:
-
-    .. math::
-
-        A = 2.285 \cdot (L - 1) \cdot 3.14 \cdot \Delta f + 7.95
-
-    where :math:`\Delta f = 2 (2 - \sqrt{2}) / \text{factor}`. Then, the beta parameter is computed as:
-
-    .. math::
-
-        \begin{equation*}
-            \beta = \begin{cases}
-                0 & \text{if } A \leq 21 \\
-                0.5842 \cdot (A - 21)^{0.4} + 0.07886 \cdot (A - 21) & \text{if } 21 < A \leq 50 \\
-                0.1102 \cdot (A - 8.7) & \text{otherwise}
-            \end{cases}
-        \end{equation*}
-
-    :param float factor: Downsampling factor.
-    :param int length: Length of the filter.
-    """
-    deltaf = 2 * (2 - 1.4142136) / factor
-
-    n = torch.arange(length, device=device) - (length - 1) / 2
-    filter = torch.sinc(n / factor)
-
-    if windowed:
-        A = 2.285 * (length - 1) * 3.14159 * deltaf + 7.95
-        if A <= 21:
-            beta = 0
-        elif A <= 50:
-            beta = 0.5842 * (A - 21) ** 0.4 + 0.07886 * (A - 21)
-        else:
-            beta = 0.1102 * (A - 8.7)
-
-        filter = filter * kaiser_window(beta, length, device=device)
-
-    filter = filter.unsqueeze(0)
-    filter = filter * filter.T
-    filter = filter.unsqueeze(0).unsqueeze(0)
-    filter = filter / filter.sum()
-    return filter
+@_deprecated_func_replaced_by(dF.bicubic_filter, redirect=True, since="0.4.1")
+def bicubic_filter(factor: int = 2, device: torch.device | str = "cpu") -> torch.Tensor:
+    pass
 
 
-def bilinear_filter(factor=2):
-    r"""
-    Bilinear filter.
-
-    It has size (2*factor, 2*factor) and is defined as
-
-    .. math::
-
-        \begin{equation*}
-            w(x, y) = \begin{cases}
-                (1 - |x|) \cdot (1 - |y|) & \text{if } |x| \leq 1 \text{ and } |y| \leq 1 \\
-                0 & \text{otherwise}
-            \end{cases}
-        \end{equation*}
-
-    for :math:`x, y \in {-\text{factor} + 0.5, -\text{factor} + 0.5 + 1/\text{factor}, \ldots, \text{factor} - 0.5}`.
-
-    :param int factor: downsampling factor
-    """
-    x = np.arange(start=-factor + 0.5, stop=factor, step=1) / factor
-    w = 1 - np.abs(x)
-    w = np.outer(w, w)
-    w = w / np.sum(w)
-    return torch.Tensor(w).unsqueeze(0).unsqueeze(0)
+@_deprecated_func_replaced_by(dF.sinc_filter, redirect=True, since="0.4.1")
+def sinc_filter(
+    factor: float | torch.Tensor = 2,
+    length: int = 11,
+    windowed: bool = True,
+    device: torch.device | str = "cpu",
+) -> torch.Tensor:
+    pass
 
 
-def bicubic_filter(factor=2):
-    r"""
-    Bicubic filter.
-
-    It has size (4*factor, 4*factor) and is defined as
-
-    .. math::
-
-        \begin{equation*}
-            w(x, y) = \begin{cases}
-                (a + 2)|x|^3 - (a + 3)|x|^2 + 1 & \text{if } |x| \leq 1 \\
-                a|x|^3 - 5a|x|^2 + 8a|x| - 4a & \text{if } 1 < |x| < 2 \\
-                0 & \text{otherwise}
-            \end{cases}
-        \end{equation*}
-
-    for :math:`x, y \in {-2\text{factor} + 0.5, -2\text{factor} + 0.5 + 1/\text{factor}, \ldots, 2\text{factor} - 0.5}`.
-
-    :param int factor: downsampling factor
-    """
-    x = np.arange(start=-2 * factor + 0.5, stop=2 * factor, step=1) / factor
-    a = -0.5
-    x = np.abs(x)
-    w = ((a + 2) * np.power(x, 3) - (a + 3) * np.power(x, 2) + 1) * (x <= 1)
-    w += (
-        (a * np.power(x, 3) - 5 * a * np.power(x, 2) + 8 * a * x - 4 * a)
-        * (x > 1)
-        * (x < 2)
-    )
-    w = np.outer(w, w)
-    w = w / np.sum(w)
-    return torch.Tensor(w).unsqueeze(0).unsqueeze(0)
+@_deprecated_func_replaced_by(dF.kaiser_window, redirect=True, since="0.4.1")
+def kaiser_window(
+    beta: float, length: int, device: torch.device | str = "cpu"
+) -> torch.Tensor:
+    pass

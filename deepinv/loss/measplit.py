@@ -1,11 +1,13 @@
 from __future__ import annotations
-from typing import Optional, Union
 from warnings import warn
 import torch
 from deepinv.physics import Inpainting, Physics
 from deepinv.loss.loss import Loss
 from deepinv.loss.metric.metric import Metric
-from deepinv.physics.generator import BernoulliSplittingMaskGenerator
+from deepinv.physics.generator import (
+    BernoulliSplittingMaskGenerator,
+    Noise2VoidMaskGenerator,
+)
 from deepinv.models.base import Reconstructor
 
 
@@ -32,11 +34,8 @@ class SplittingLoss(Loss):
         or :class:`deepinv.physics.MRI`,
         the splitting masks will be subsets of the physics' mask such that :math:`M_1+M_2=M_{A}`
 
-    This loss was used for MRI in `Yaman et al. Self-supervised learning of physics-guided reconstruction neural
-    networks without fully sampled reference data <https://pubmed.ncbi.nlm.nih.gov/32614100/>`_ (SSDU) for MRI,
-    `Hendriksen et al. <https://arxiv.org/abs/2001.11801>`_ (Noise2Inverse) for CT, as well as numerous other papers. Note we use implement the
-    `multi-mask strategy proposed by Yaman et al. <https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/nbm.4798>`_.
-
+    This loss was used for MRI in SSDU :footcite:t:`yaman2020self` for MRI, Noise2Inverse :footcite:t:`hendriksen2020noise2inverse` for CT, as well as numerous other papers.
+    Note we implement the multi-mask strategy proposed by :footcite:t:`yaman2020self`.
 
     By default, the error is computed using the MSE metric, however any appropriate metric can be used.
 
@@ -53,12 +52,16 @@ class SplittingLoss(Loss):
 
     .. note::
 
-        To disable measurement splitting (and use the full input) at evaluation time, set ``eval_split_input=False``. This is done in `SSDU <https://pubmed.ncbi.nlm.nih.gov/32614100/>`_.
+        To disable measurement splitting (and use the full input) at evaluation time, set ``eval_split_input=False``. This is done in SSDU :footcite:t:`yaman2020self`.
+
+    .. note::
+
+        This loss allows training over images of varying shapes.
 
     .. seealso::
 
         :class:`deepinv.loss.mri.Artifact2ArtifactLoss`, :class:`deepinv.loss.mri.Phase2PhaseLoss`, :class:`deepinv.loss.mri.WeightedSplittingLoss`, :class:`deepinv.loss.mri.RobustSplittingLoss`
-            Specialised splitting losses and their extensions for MRI applications.
+            Specialized splitting losses and their extensions for MRI applications.
 
     :param Metric, torch.nn.Module metric: metric used for computing data consistency, which is set as the mean squared error by default.
     :param float split_ratio: splitting ratio, should be between 0 and 1. The size of :math:`y_1` increases
@@ -79,7 +82,7 @@ class SplittingLoss(Loss):
 
     >>> import torch
     >>> import deepinv as dinv
-    >>> physics = dinv.physics.Inpainting(tensor_size=(1, 8, 8), mask=0.5)
+    >>> physics = dinv.physics.Inpainting(img_size=(1, 8, 8), mask=0.5)
     >>> model = dinv.models.MedianFilter()
     >>> loss = dinv.loss.SplittingLoss(split_ratio=0.9, eval_n_samples=2)
     >>> model = loss.adapt_model(model) # important step!
@@ -95,17 +98,19 @@ class SplittingLoss(Loss):
 
     def __init__(
         self,
-        metric: Union[Metric, torch.nn.Module] = torch.nn.MSELoss(),
+        metric: Metric | torch.nn.Module | None = None,
         split_ratio: float = 0.9,
-        mask_generator: Optional[BernoulliSplittingMaskGenerator] = None,
+        mask_generator: BernoulliSplittingMaskGenerator | None = None,
         eval_n_samples: int = 5,
         eval_split_input: bool = True,
         eval_split_output: bool = False,
         pixelwise: bool = True,
         normalize_loss: bool = True,
     ):
+        if metric is None:
+            metric = torch.nn.MSELoss()
         super().__init__()
-        self.name = "ms"
+        self._name = "ms"
         self.metric = metric
         self.mask_generator = mask_generator
         self.split_ratio = split_ratio
@@ -116,7 +121,7 @@ class SplittingLoss(Loss):
         self.normalize_loss = normalize_loss
 
     @staticmethod
-    def split(mask: torch.Tensor, y: torch.Tensor, physics: Optional[Physics] = None):
+    def split(mask: torch.Tensor, y: torch.Tensor, physics: Physics | None = None):
         r"""Perform splitting given mask
 
         :param torch.Tensor mask: splitting mask of shape (B,C,H,W)
@@ -159,19 +164,20 @@ class SplittingLoss(Loss):
         :return: (:class:`torch.Tensor`) loss.
         """
         # Get splitting mask and make sure it is subsampled from physics mask, if it exists
-        mask = model.get_mask() * getattr(physics, "mask", 1.0)
+        masks = model.get_masks()
+        loss_values = []
+        for mask1 in masks:
+            mask1 = mask1 * getattr(physics, "mask", 1.0)
+            mask2 = getattr(physics, "mask", 1.0) - mask1
+            y2, physics2 = self.split(mask2, y, physics)
+            loss_value = self.metric(physics2.A(x_net), y2)
+            if self.normalize_loss:
+                loss_value = loss_value / mask2.mean()
+            loss_values.append(loss_value)
+        loss_values = torch.stack(loss_values, dim=-1)
+        return loss_values.mean(-1)
 
-        # Create output mask M_2 = I - M_1
-        mask2 = getattr(physics, "mask", 1.0) - mask
-        y2, physics2 = self.split(mask2, y, physics)
-
-        l = self.metric(physics2.A(x_net), y2)
-
-        return l / mask2.mean() if self.normalize_loss else l
-
-    def adapt_model(
-        self, model: torch.nn.Module, eval_n_samples=None
-    ) -> SplittingModel:
+    def adapt_model(self, model: torch.nn.Module) -> SplittingModel:
         r"""
         Apply random splitting to input.
 
@@ -190,13 +196,8 @@ class SplittingLoss(Loss):
         For other parameters that control how splitting is applied, see the class parameters.
 
         :param torch.nn.Module model: Reconstruction model.
-        :param int eval_n_samples: deprecated. Pass ``eval_n_samples`` at class initialisation instead.
         :return: (:class:`torch.nn.Module`) Model modified for evaluation.
         """
-        if eval_n_samples is not None:
-            warn(
-                "eval_n_samples parameter is deprecated. Pass eval_n_samples at init: SplittingLoss(eval_n_samples=...)"
-            )
 
         if isinstance(model, self.SplittingModel):
             return model
@@ -246,7 +247,7 @@ class SplittingLoss(Loss):
             self.model = model
             self.split_ratio = split_ratio
             self.eval_n_samples = eval_n_samples
-            self.mask = 0
+            self.masks = None
             self.mask_generator = mask_generator
             self.eval_split_input = eval_split_input
             self.eval_split_output = eval_split_output
@@ -270,17 +271,21 @@ class SplittingLoss(Loss):
             """
 
             if self.mask_generator is None:
-                warn("Mask generator not defined. Using new Bernoulli mask generator.")
+                if self.split_ratio is None:
+                    raise ValueError(
+                        f"Neither mask_generator nor split_ratio defined. Please provide one of them to generate splitting masks."
+                    )
+                warn(
+                    f"Mask generator not defined. Using new Bernoulli mask generator with shape {y.shape[-2:]}."
+                )
                 self.mask_generator = BernoulliSplittingMaskGenerator(
-                    tensor_size=y.shape[1:],
+                    img_size=(
+                        y.shape[1],
+                        *y.shape[-2:],
+                    ),  # (C, H, W) with no intermediate dims
                     split_ratio=self.split_ratio,
                     pixelwise=self.pixelwise,
                     device=y.device,
-                )
-
-            if self.mask_generator.tensor_size[-2:] != y.shape[-2:]:
-                raise ValueError(
-                    f"Mask generator should be same shape as y in last 2 dims, but mask has {self.mask_generator.tensor_size[-2:]} and y has {y.shape[-2:]}"
                 )
 
             with torch.set_grad_enabled(self.training):
@@ -304,18 +309,25 @@ class SplittingLoss(Loss):
             eval_n_samples = 1 if self.training else self.eval_n_samples
             out = 0
 
+            masks = [] if update_parameters else None
+
             for _ in range(eval_n_samples):
                 # Perform input masking
+
                 mask = self.mask_generator.step(
                     y.size(0), input_mask=getattr(physics, "mask", None)
                 )["mask"]
+
                 y1, physics1 = self.split(mask, y, physics)
 
                 # Forward pass
                 out += self.model(y1, physics1) / eval_n_samples
 
-            if self.training and update_parameters:
-                self.mask = mask.clone()
+                if masks is not None:
+                    masks += [mask.clone()]
+
+            if masks is not None:
+                self.masks = masks
 
             return out
 
@@ -323,14 +335,20 @@ class SplittingLoss(Loss):
             """
             Perform splitting at model output too, only at eval time
             """
-            out = 0
-            normaliser = torch.zeros_like(y)
+            out = 0.0
+            normalizer = 0.0
 
             for _ in range(self.eval_n_samples):
                 # Perform input masking
                 mask = self.mask_generator.step(
-                    y.size(0), input_mask=getattr(physics, "mask", None)
+                    batch_size=y.size(0), input_mask=getattr(physics, "mask", None)
                 )["mask"]
+
+                if mask.shape[-2:] != y.shape[-2:]:
+                    raise ValueError(
+                        f"Generated mask should be same shape as y in last 2 dims, but mask has {mask.shape[-2:]} and y has {y.shape[-2:]}"
+                    )
+
                 y1, physics1 = self.split(mask, y, physics)
 
                 # Forward pass
@@ -339,29 +357,52 @@ class SplittingLoss(Loss):
                 # Output masking
                 mask2 = getattr(physics, "mask", 1.0) - mask
                 out += self.split(mask2, x_hat)
-                normaliser += mask2
+                normalizer += mask2
 
-            out[normaliser != 0] /= normaliser[normaliser != 0]
+            out[normalizer != 0] /= normalizer[normalizer != 0]
 
             return out
 
-        def get_mask(self):
-            if not isinstance(self.mask, torch.Tensor):
+        @property
+        def mask(self):
+            warn(
+                "The 'mask' property is deprecated. Use get_masks() instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if self.masks:
+                return self.masks[-1]
+            else:
+                return 0
+
+        def get_masks(self):
+            if not self.masks:
                 raise ValueError(
                     "Mask not generated during forward pass - use model(y, physics, update_parameters=True)"
                 )
-            return self.mask
+            return self.masks
+
+        def get_mask(self):
+            warn(
+                "The 'get_mask' method is deprecated. Use get_masks() instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if not self.masks:
+                raise ValueError(
+                    "Mask not generated during forward pass - use model(y, physics, update_parameters=True)"
+                )
+            return self.masks[-1]
 
 
 class Neighbor2Neighbor(Loss):
     r"""
     Neighbor2Neighbor loss.
 
-    Splits the noisy measurements using two masks :math:`A_1` and :math:`A_2`, each choosing a different neighboring
-    map (see details in `"Neighbor2Neighbor: Self-Supervised Denoising from Single Noisy Images"
-    <https://openaccess.thecvf.com/content/CVPR2021/papers/Huang_Neighbor2Neighbor_Self-Supervised_Denoising_From_Single_Noisy_Images_CVPR_2021_paper.pdf>`_).
+    Implements the self-supervised Neighbor2Neighbor loss :footcite:t:`huang2021neighbor2neighbor`.
 
-    The self-supervised loss is computed as:
+    Splits the noisy measurements using two masks :math:`A_1` and :math:`A_2`, each choosing a different neighboring
+    map (see details in :footcite:t:`huang2021neighbor2neighbor`). The self-supervised loss is computed as:
 
     .. math::
 
@@ -378,22 +419,26 @@ class Neighbor2Neighbor(Loss):
     :param Metric, torch.nn.Module metric: metric used for computing data consistency,
         which is set as the mean squared error by default.
     :param float gamma: regularization parameter :math:`\gamma`.
+
+
     """
 
-    def __init__(
-        self, metric: Union[Metric, torch.nn.Module] = torch.nn.MSELoss(), gamma=2.0
-    ):
+    def __init__(self, metric: Metric | torch.nn.Module | None = None, gamma=2.0):
+        if metric is None:
+            metric = torch.nn.MSELoss()
         super().__init__()
-        self.name = "neigh2neigh"
+        self._name = "neigh2neigh"
         self.metric = metric
         self.gamma = gamma
 
-    def space_to_depth(self, x, block_size):
+    @staticmethod
+    def space_to_depth(x, block_size):
         n, c, h, w = x.size()
         unfolded_x = torch.nn.functional.unfold(x, block_size, stride=block_size)
         return unfolded_x.view(n, c * block_size**2, h // block_size, w // block_size)
 
-    def generate_mask_pair(self, img):
+    @staticmethod
+    def generate_mask_pair(img):
         # prepare masks (N x C x H/2 x W/2)
         n, c, h, w = img.shape
         mask1 = torch.zeros(
@@ -425,14 +470,15 @@ class Neighbor2Neighbor(Loss):
         mask2[rd_pair_idx[:, 1]] = 1
         return mask1, mask2
 
-    def generate_subimages(self, img, mask):
+    @classmethod
+    def generate_subimages(cls, img, mask):
         n, c, h, w = img.shape
         subimage = torch.zeros(
             n, c, h // 2, w // 2, dtype=img.dtype, layout=img.layout, device=img.device
         )
         # per channel
         for i in range(c):
-            img_per_channel = self.space_to_depth(img[:, i : i + 1, :, :], block_size=2)
+            img_per_channel = cls.space_to_depth(img[:, i : i + 1, :, :], block_size=2)
             img_per_channel = img_per_channel.permute(0, 2, 3, 1).reshape(-1)
             subimage[:, i : i + 1, :, :] = (
                 img_per_channel[mask].reshape(n, h // 2, w // 2, 1).permute(0, 3, 1, 2)
@@ -450,10 +496,14 @@ class Neighbor2Neighbor(Loss):
         :return: (:class:`torch.Tensor`) loss.
         """
 
-        assert len(y.shape) == 4, "Input measurements should be images"
-        assert (
-            y.shape[2] % 2 == 0 and y.shape[3] % 2 == 0
-        ), "Image dimensions should be even"
+        if len(y.shape) != 4:  # pragma: no cover
+            raise ValueError(
+                f"Input measurements should be of shape B, C, H, W, got shape {tuple(y.shape)}"
+            )
+        if y.shape[2] % 2 != 0 or y.shape[3] % 2 != 0:  # pragma: no cover
+            raise ValueError(
+                f"Image dimensions (last two dims) should be even, got tensor of shape {tuple(y.shape)}"
+            )
 
         mask1, mask2 = self.generate_mask_pair(y)
 
@@ -472,35 +522,192 @@ class Neighbor2Neighbor(Loss):
         return loss_n2n
 
 
-if __name__ == "__main__":
-    import deepinv as dinv
-    import torch
-    import numpy as np
+class Noise2Void(SplittingLoss):
+    r"""
+    Noise2Void self-supervised denoising loss.
 
-    sigma = 0.1
-    physics = dinv.physics.Denoising()
-    physics.noise_model = dinv.physics.GaussianNoise(sigma)
-    # choose a reconstruction architecture
-    backbone = dinv.models.MedianFilter()
-    f = dinv.models.ArtifactRemoval(backbone)
-    # choose training losses
-    split_ratio = 0.9
-    loss = SplittingLoss(split_ratio=split_ratio)
-    f = loss.adapt_model(f, eval_n_samples=2)  # important step!
+    Trains a denoiser on noisy data only (i.e. without ground truth) following :footcite:t:`krull2019noise2void`.
 
-    batch_size = 1
-    imsize = (3, 128, 128)
-    device = "cuda"
+    Noise2Void randomly masks a few blind-spot pixels in the network input and the loss tries to predict them:
 
-    x = torch.ones((batch_size,) + imsize, device=device)
-    y = physics(x)
+    .. math::
 
-    x_net = f(y, physics)
-    mse = dinv.metric.MSE()(physics.A(x), physics.A(x_net))
-    split_loss = loss(y=y, x_net=x_net, physics=physics, model=f)
+        \| M \odot (R(\tilde{y}) - y) \|^2
 
-    print(
-        f"split_ratio:{split_ratio:.2f}  mse: {mse:.2e}, split-loss: {split_loss:.2e}"
-    )
-    rel_error = (split_loss - mse).abs() / mse
-    print(f"rel_error: {rel_error:.2f}")
+    where :math:`M` is the blind-spot mask, :math:`\tilde{y}` the masked input, :math:`y`
+    the noisy measurement and :math:`R` the network. As the noise is assumed pixel-wise independent,
+    the network cannot copy the noise and learns the underlying signal.
+
+    .. note::
+
+        Only supports :class:`deepinv.physics.Denoising` physics.
+
+    .. warning::
+
+        Call :func:`adapt_model <deepinv.loss.Noise2Void.adapt_model>` before training.
+        At evaluation, the full image is denoised without masking.
+
+
+    :param Metric, torch.nn.Module metric: metric used for computing the loss. Default MSE.
+    :param float masked_pixel_ratio: approximate fraction of pixels used as blind spots. Ignored if ``mask_generator`` is passed.
+    :param int window_size: side length of the neighborhood window used for pixel replacement.
+    :param deepinv.physics.generator.Noise2VoidMaskGenerator, None mask_generator: blind-spot mask generator. If ``None``, a :class:`deepinv.physics.generator.Noise2VoidMaskGenerator` is created with ``masked_pixel_ratio``.
+    """
+
+    def __init__(
+        self,
+        metric: Metric | torch.nn.Module | None = None,
+        masked_pixel_ratio: float = 0.02,
+        window_size: int = 11,
+        mask_generator: Noise2VoidMaskGenerator | None = None,
+    ):
+        super().__init__(
+            metric=metric,
+            split_ratio=masked_pixel_ratio,
+            mask_generator=mask_generator,
+            eval_n_samples=1,
+            eval_split_input=False,
+            eval_split_output=False,
+            pixelwise=True,
+            normalize_loss=True,
+        )
+        self._name = "n2v"
+        self.masked_pixel_ratio = masked_pixel_ratio
+        self.window_size = window_size
+
+    def forward(self, x_net, y, physics, model, **kwargs):
+        r"""
+        Computes the Noise2Void loss on the blind-spot pixels.
+
+        :param torch.Tensor x_net: reconstructions.
+        :param torch.Tensor y: measurements.
+        :param deepinv.physics.Physics physics: forward operator (denoising).
+        :param torch.nn.Module model: adapted reconstruction model.
+        :return: (:class:`torch.Tensor`) loss.
+        """
+        (blindspot_mask,) = model.get_masks()
+        blindspot = blindspot_mask.bool()
+        return self.metric(x_net[blindspot], y[blindspot])
+
+    def adapt_model(self, model: torch.nn.Module) -> Noise2VoidModel:
+        r"""
+        Wrap the model to perform blind-spot input masking.
+
+        :param torch.nn.Module model: Reconstruction model.
+        :return: (:class:`torch.nn.Module`) Model adapted for Noise2Void training.
+        """
+        if isinstance(model, self.Noise2VoidModel):
+            return model
+        return self.Noise2VoidModel(
+            model,
+            mask_generator=self.mask_generator,
+            masked_pixel_ratio=self.masked_pixel_ratio,
+            window_size=self.window_size,
+            eval_split_input=self.eval_split_input,
+        )
+
+    class Noise2VoidModel(SplittingLoss.SplittingModel):
+        r"""
+        Model wrapper for Noise2Void.
+
+        Performs blind-spot masking with neighbor replacement at the input during
+        training. At evaluation, the full (unmasked) measurement is denoised.
+
+        :param deepinv.models.Reconstructor model: base denoiser. Must be a blind denoiser.
+        :param deepinv.physics.generator.Noise2VoidMaskGenerator, None mask_generator: blind-spot mask generator, created lazily if ``None``.
+        :param float masked_pixel_ratio: approximate fraction of blind-spot pixels.
+        :param int window_size: side length of the neighborhood window.
+        :param bool eval_split_input: if ``False`` (default), denoise the full image at eval time.
+        """
+
+        def __init__(
+            self,
+            model,
+            mask_generator,
+            masked_pixel_ratio,
+            window_size,
+            eval_split_input=False,
+        ):
+            super().__init__(
+                model,
+                split_ratio=masked_pixel_ratio,
+                mask_generator=mask_generator,
+                eval_n_samples=1,
+                eval_split_input=eval_split_input,
+                eval_split_output=False,
+                pixelwise=True,
+            )
+            self.masked_pixel_ratio = masked_pixel_ratio
+            self.window_size = window_size
+
+        def forward(
+            self, y: torch.Tensor, physics: Physics, update_parameters: bool = False
+        ):
+            if self.mask_generator is None:
+                self.mask_generator = Noise2VoidMaskGenerator(
+                    img_size=(y.shape[1], *y.shape[-2:]),
+                    masked_pixel_ratio=self.masked_pixel_ratio,
+                    device=y.device,
+                )
+
+            with torch.set_grad_enabled(self.training):
+                if not self.eval_split_input and not self.training:
+                    return self.model(y, physics)
+                return self._forward_split_input(
+                    y, physics, update_parameters=update_parameters
+                )
+
+        def _forward_split_input(
+            self, y: torch.Tensor, physics: Physics, update_parameters: bool = False
+        ):
+            blindspot_mask = self.mask_generator.step(y.size(0), img_size=y.shape[-2:])[
+                "mask"
+            ]
+
+            y1 = self._neighbor_replace(y, blindspot_mask)
+
+            out = self.model(y1, physics)
+
+            if update_parameters:
+                # store the blind-spot mask for the loss to supervise on
+                self.masks = [blindspot_mask]
+
+            return out
+
+        def _neighbor_replace(
+            self, y: torch.Tensor, mask: torch.Tensor
+        ) -> torch.Tensor:
+            """Replace each masked pixel by a random other pixel from its (border-clipped) window."""
+            _, _, H, W = y.shape
+            r = self.window_size // 2
+            rng = self.mask_generator.rng
+            out = y.clone()
+
+            coords = mask.expand_as(y).nonzero(as_tuple=False)  # (N, 4): b, c, h, w
+            if coords.numel() == 0:
+                return out
+            n = coords.shape[0]
+
+            # All tensors below have shape (N,): one entry per masked pixel.
+            # They represent info about the window around that masked pixel,
+            # e.g. `left` is the window's left edge within the image indexing.
+            h, w = coords[:, 2], coords[:, 3]
+            top, bottom = (h - r).clamp(min=0), (h + r).clamp(max=H - 1)
+            left, right = (w - r).clamp(min=0), (w + r).clamp(max=W - 1)
+            win_w = right - left + 1
+            win_size = (bottom - top + 1) * win_w
+
+            # Pixels in a window are numbered row by row: 0 .. win_size - 1.
+            # k is the flat index of the chosen neighbor.
+            center = (h - top) * win_w + (w - left)
+            k = (torch.rand(n, generator=rng, device=y.device) * (win_size - 1)).long()
+            k = k + (k >= center).long()  # The offset excludes the masked pixel index
+
+            # flat window index -> image coordinates
+            src_h = top + k // win_w
+            src_w = left + k % win_w
+
+            out[coords[:, 0], coords[:, 1], coords[:, 2], coords[:, 3]] = y[
+                coords[:, 0], coords[:, 1], src_h, src_w
+            ]
+            return out
