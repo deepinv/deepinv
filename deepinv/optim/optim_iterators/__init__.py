@@ -11,3 +11,4 @@ from .mlem import MLEMIteration
 from .osem import OSEMIteration
 from .bsrem import BSREMIteration
 from .blind_rl import BlindRLIteration
+from .mace import MACEIteration

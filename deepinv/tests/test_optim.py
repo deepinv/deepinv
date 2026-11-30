@@ -1732,3 +1732,113 @@ def test_sirt(device):
 
         assert sirt.has_converged
         assert x_sirt is not None
+
+
+def test_mace(device):
+    # Tests the Multi-Agent Consensus Equilibrium (MACE) iterator with one
+    # data-fidelity agent and two explicit prior agents.
+    torch.manual_seed(0)
+    x = torch.ones((2, 1, 8, 8), device=device)
+    physics = dinv.physics.Denoising(dinv.physics.GaussianNoise(sigma=0.1))
+    y = physics(x)
+
+    lamb = 0.5
+    max_iter = 100
+    model = dinv.optim.optim_builder(
+        "MACE",
+        data_fidelity=L2(),
+        prior=[dinv.optim.Tikhonov(), dinv.optim.Tikhonov()],
+        max_iter=max_iter,
+        params_algo={
+            "stepsize": 1.0,
+            "rho": 0.5,
+            "mu": [[1 / 3, 1 / 3, 1 / 3]],
+            "lambda_0": lamb,
+            "lambda_1": lamb,
+        },
+        custom_init=lambda y, physics: {"est": (physics.A_adjoint(y),)},
+    )
+    assert isinstance(
+        model.fixed_point.iterator, dinv.optim.optim_iterators.MACEIteration
+    )
+    assert model.fixed_point.iterator.num_agents == 3
+
+    x_hat, metrics = model(y, physics, x_gt=x, compute_metrics=True)
+    assert x_hat.shape == x.shape
+    assert len(metrics["residual"][0]) == max_iter
+    assert len(metrics["cost"][0]) == max_iter
+
+    # With uniform weights, the consensus is the minimizer of
+    # 0.5 * ||x - y||^2 + lamb * 0.5 * ||x||^2 + lamb * 0.5 * ||x||^2
+    assert torch.allclose(x_hat, y / (1 + 2 * lamb), atol=1e-4)
+
+    # The variables of the agents are stored in the iterate and not in the model:
+    # a second call gives the same result, and the batch size can change.
+    assert torch.allclose(model(y, physics), x_hat)
+    y_new = physics(torch.ones((3, 1, 8, 8), device=device))
+    assert torch.allclose(model(y_new, physics), y_new / (1 + 2 * lamb), atol=1e-4)
+    assert len(model.state_dict()) == 0
+
+
+def test_mace_pnp(device):
+    # MACE with a data-fidelity agent, a denoiser (non-explicit prior) and a TV prior.
+    torch.manual_seed(0)
+    x = torch.ones((1, 1, 8, 8), device=device)
+    physics = dinv.physics.Denoising(dinv.physics.GaussianNoise(sigma=0.1))
+    y = physics(x)
+
+    denoiser = dinv.models.MedianFilter()
+    model = dinv.optim.optim_builder(
+        "MACE",
+        data_fidelity=L2(),
+        prior=[PnP(denoiser=denoiser), dinv.optim.TVPrior(n_it_max=10)],
+        max_iter=5,
+        params_algo={
+            "stepsize": 1.0,
+            "g_param": 0.1,
+            "rho": 0.8,
+            "mu": [[0.5, 0.3, 0.2]],
+            "lambda": 0.1,
+        },
+        custom_init=lambda y, physics: {"est": (physics.A_adjoint(y),)},
+    )
+    x_hat = model(y, physics)
+    assert x_hat.shape == x.shape
+    assert torch.isfinite(x_hat).all()
+
+
+def test_mace_errors(device):
+    x = torch.ones((1, 1, 8, 8), device=device)
+    physics = dinv.physics.Denoising(dinv.physics.GaussianNoise(sigma=0.1))
+    y = physics(x)
+
+    # no agent
+    with pytest.raises(ValueError, match="at least one"):
+        dinv.optim.optim_iterators.MACEIteration(
+            data_fidelity_list=None, prior_list=None
+        )
+
+    # the number of weights must match the number of agents
+    model = dinv.optim.optim_builder(
+        "MACE",
+        data_fidelity=L2(),
+        prior=[dinv.optim.Tikhonov()],
+        max_iter=2,
+        params_algo={"stepsize": 1.0, "mu": [[0.5, 0.3, 0.2]]},
+        custom_init=lambda y, physics: {"est": (physics.A_adjoint(y),)},
+    )
+    with pytest.raises(ValueError, match="must match number of agents"):
+        model(y, physics)
+
+    # rho outside (0, 1] is clipped with a warning
+    model = dinv.optim.optim_builder(
+        "MACE",
+        data_fidelity=L2(),
+        prior=[dinv.optim.Tikhonov()],
+        max_iter=2,
+        params_algo={"stepsize": 1.0, "rho": 1.5, "mu": [[0.5, 0.5]]},
+        custom_init=lambda y, physics: {"est": (physics.A_adjoint(y),)},
+    )
+    with pytest.warns(UserWarning, match="outside"):
+        x_hat = model(y, physics)
+    assert x_hat.shape == x.shape
