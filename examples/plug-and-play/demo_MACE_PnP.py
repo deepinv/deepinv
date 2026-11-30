@@ -30,7 +30,9 @@ match any of the denoisers.
     network applied to a rescaled image,
     :math:`D_{\\sigma_i}(x) = c_i D_{\\sigma_0}(x / c_i)` with
     :math:`c_i = \\sigma_i / \\sigma_0`, which changes its denoising strength
-    from :math:`\\sigma_0` to :math:`\\sigma_i`.
+    from :math:`\\sigma_0` to :math:`\\sigma_i`. This linear transformation of
+    the image to match the noise level of a trained network is the one of
+    :footcite:t:`wang2014can`, which is also discussed in the MACE paper.
 """
 
 # sphinx_gallery_tags = ["Denoising"]
@@ -52,7 +54,7 @@ from deepinv.optim.optimizers import optim_builder
 # ----------------------------------------------------------------------------------------
 #
 
-IMG_SIZE = 256
+IMG_SIZE = 512
 IMG_NAME = "barbara.jpeg"
 CHANNELS = 1  # 1 for grayscale, 3 for color
 DEVICE = dinv.utils.get_device()
@@ -66,7 +68,7 @@ DENOISER_STDS = [10 / 255, 15 / 255, 25 / 255, 35 / 255, 50 / 255]
 DNCNN_STD = 2 / 255
 
 # MACE Algorithm parameters
-MAX_ITER = 15
+MAX_ITER = 30
 RHO_MACE = 0.8  # Relaxation parameter for MACE (0 < rho <= 1)
 STEPSIZE_MACE = 1.0
 
@@ -226,6 +228,33 @@ plot(
 )
 
 plot_curves(metrics_mace, save_dir=RESULTS_DIR / "curves", show=True)
+
+# %%
+# Comparison with the paper
+# ----------------------------------------------------------------------------------------
+# For reference, these are the values reported for the image *Barbara512* with
+# :math:`\sigma_\eta = 40/255` in Table 1 of :footcite:t:`buzzard2018plug`.
+# The values obtained above are not expected to match exactly, since the denoisers
+# are not the same networks, but they show the same behavior: MACE outperforms
+# each of the denoisers as well as the baseline.
+#
+# .. list-table::
+#    :header-rows: 1
+#
+#    * - DnCNN 10/255
+#      - DnCNN 15/255
+#      - DnCNN 25/255
+#      - DnCNN 35/255
+#      - DnCNN 50/255
+#      - Baseline
+#      - MACE
+#    * - 16.69 dB
+#      - 17.54 dB
+#      - 19.93 dB
+#      - 26.05 dB
+#      - 26.51 dB
+#      - 26.57 dB
+#      - 27.14 dB
 
 # %%
 # :References:
