@@ -24,15 +24,11 @@ match any of the denoisers.
 
 .. note::
 
-    The paper uses five DnCNN networks :footcite:t:`zhang2017beyond`, each trained
-    for one noise level. The pretrained :class:`deepinv.models.DnCNN` is trained
-    for a single noise level :math:`\\sigma_0 = 2/255`, so here each agent is this
-    network applied to a rescaled image,
-    :math:`D_{\\sigma_i}(x) = c_i D_{\\sigma_0}(x / c_i)` with
-    :math:`c_i = \\sigma_i / \\sigma_0`, which changes its denoising strength
-    from :math:`\\sigma_0` to :math:`\\sigma_i`. This linear transformation of
-    the image to match the noise level of a trained network is the one of
-    :footcite:t:`wang2014can`, which is also discussed in the MACE paper.
+    The paper uses five DnCNN networks, each trained for one noise level.
+    The pretrained DnCNN weights available in deepinv are trained for a single
+    (small) noise level, so here each agent is instead a
+    :class:`deepinv.models.DRUNet` denoiser whose noise level is fixed to
+    :math:`\\sigma_i`.
 """
 
 # sphinx_gallery_tags = ["Denoising"]
@@ -41,7 +37,7 @@ import math
 from pathlib import Path
 import torch
 import deepinv as dinv
-from deepinv.models import DnCNN
+from deepinv.models import DRUNet
 
 from deepinv.utils import load_example
 from deepinv.utils.plotting import plot, plot_curves
@@ -64,8 +60,6 @@ RESULTS_DIR = Path(".") / "results" / "MACE_PnP_Multi_Agent"
 NOISE_STD = 40 / 255
 # Denoising strengths of the K denoisers (same values as in the paper).
 DENOISER_STDS = [10 / 255, 15 / 255, 25 / 255, 35 / 255, 50 / 255]
-# Noise level for which the pretrained DnCNN is trained.
-DNCNN_STD = 2 / 255
 
 # MACE Algorithm parameters
 MAX_ITER = 30
@@ -97,34 +91,32 @@ y_noisy = physics(x_gt)
 # With a stepsize of 1, it is the average :math:`(v + y) / 2` between its input
 # and the noisy image, as in the paper.
 #
-# Each prior agent is a DnCNN denoiser with a fixed denoising strength :math:`\sigma_i`.
+# Each prior agent is a denoiser with a fixed denoising strength :math:`\sigma_i`.
 
 
-class RescaledDenoiser(torch.nn.Module):
-    """Denoiser trained for the noise level sigma_0, used with the denoising strength sigma."""
+class FixedSigmaDenoiser(torch.nn.Module):
+    """Denoiser with a fixed denoising strength, whatever the requested noise level."""
 
-    def __init__(self, denoiser, sigma, sigma_0):
+    def __init__(self, denoiser, sigma):
         super().__init__()
         self.denoiser = denoiser
-        self.scale = sigma / sigma_0
+        self.sigma = sigma
 
     def forward(self, x, *args, **kwargs):
-        return self.scale * self.denoiser(x / self.scale)
+        return self.denoiser(x, self.sigma)
 
 
 # 1. Data Fidelity Agent (L2 Norm)
 data_fidelity_agent = L2()
 
 # 2. PnP Prior Agents (one per denoising strength)
-dncnn_denoiser = DnCNN(
+drunet_denoiser = DRUNet(
     in_channels=CHANNELS,
     out_channels=CHANNELS,
     pretrained="download",
     device=DEVICE,
 )
-denoisers = [
-    RescaledDenoiser(dncnn_denoiser, sigma, DNCNN_STD) for sigma in DENOISER_STDS
-]
+denoisers = [FixedSigmaDenoiser(drunet_denoiser, sigma) for sigma in DENOISER_STDS]
 
 # Combine priors into a list for MACE
 prior_agents_list = [PnP(denoiser=denoiser) for denoiser in denoisers]
@@ -206,7 +198,7 @@ psnr_metric = dinv.metric.PSNR()
 print(f"Noisy image PSNR: {psnr_metric(y_noisy, x_gt).item():.2f} dB")
 for sigma, x_denoiser in zip(DENOISER_STDS, x_denoisers, strict=True):
     print(
-        f"DnCNN (sigma = {round(sigma * 255)}/255) PSNR: {psnr_metric(x_denoiser, x_gt).item():.2f} dB"
+        f"Denoiser (sigma = {round(sigma * 255)}/255) PSNR: {psnr_metric(x_denoiser, x_gt).item():.2f} dB"
     )
 print(
     f"Baseline (weighted average) PSNR: {psnr_metric(x_baseline, x_gt).item():.2f} dB"
@@ -218,8 +210,8 @@ plot(
     titles=[
         "Ground Truth",
         "Noisy (40/255)",
-        "DnCNN 35/255",
-        "DnCNN 50/255",
+        "Denoiser 35/255",
+        "Denoiser 50/255",
         "Baseline",
         "MACE",
     ],
