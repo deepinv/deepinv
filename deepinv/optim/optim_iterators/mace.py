@@ -169,18 +169,23 @@ class MACEIteration(OptimIterator):
         F_v_k = self._F_operator(self.v_list, cur_params)
 
         # 2. TF_v_k = 2F-I
-        TF_v_k = [2 * f_out - v_k_i for f_out, v_k_i in zip(F_v_k, self.v_list)]
+        TF_v_k = [
+            2 * f_out - v_k_i for f_out, v_k_i in zip(F_v_k, self.v_list, strict=True)
+        ]
 
         # 3. G_TF_v_k = 2G-I
         G_TF_v_k = self._G_operator(TF_v_k)
 
         # 4. TFG_v_k =  (2G - I) (2F - I)
-        TFG_v_k = [2 * g_tf_out - tf_out for g_tf_out, tf_out in zip(G_TF_v_k, TF_v_k)]
+        TFG_v_k = [
+            2 * g_tf_out - tf_out
+            for g_tf_out, tf_out in zip(G_TF_v_k, TF_v_k, strict=True)
+        ]
 
         # 5. Mann iteration for v_list: v_{k+1} = (1 - rho) I + rho * TFG_v_k
         self.v_list = [
             (1 - rho) * v_k_i + rho * tfg_out
-            for v_k_i, tfg_out in zip(self.v_list, TFG_v_k)
+            for v_k_i, tfg_out in zip(self.v_list, TFG_v_k, strict=True)
         ]
 
         x_consensus_next = torch.zeros_like(x_consensus_k)

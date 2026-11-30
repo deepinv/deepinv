@@ -174,6 +174,7 @@ Iterators
    deepinv.optim.optim_iterators.BSREMIteration
    deepinv.optim.optim_iterators.BlindRLIteration
    deepinv.optim.optim_iterators.SIRTIteration
+   deepinv.optim.optim_iterators.MACEIteration
 
 
 Linear Solvers

@@ -1,62 +1,75 @@
 """
-Multi-Agent Consensus Equilibrium (MACE) for Image Deblurring
-===============================================================
+Multi-Agent Consensus Equilibrium (MACE) for image denoising
+====================================================================================================
 
-This example demonstrates solving an image deblurring problem using the
-Multi-Agent Consensus Equilibrium (MACE) framework within DeepInv.
+This example reproduces the image denoising setting used to evaluate
+Multi-Agent Consensus Equilibrium (MACE) in the original paper
+:footcite:t:`buzzard2018plug`: a noisy image is restored by combining an array of
+denoisers, **none of which is tuned to the actual noise level of the image**.
 
-MACE is a powerful algorithm that generalizes methods like Douglas-Rachford
-Splitting to handle multiple "agents" (data fidelity terms or priors)
-concurrently. At each iteration, MACE applies all agent operators in parallel
-(the F-step) and then computes a weighted average of their outputs to reach
-a consensus (the G-step). A Mann iteration scheme with relaxation parameter
+MACE generalizes Plug-and-Play methods to an arbitrary number of "agents"
+(data-fidelity terms or priors). At each iteration, all the agents are applied
+in parallel (the F-step) and a weighted average of their outputs is computed to
+reach a consensus (the G-step). A Mann iteration with relaxation parameter
 ``rho`` is used for convergence.
 
-This specific example showcases MACE with three agents:
-1. An L2 data fidelity term for the blur operator.
-2. A Plug-and-Play (PnP) prior using a pre-trained DnCNN denoiser.
-3. A Total Variation (TV) prior for regularization.
+As in the paper, we use :math:`K+1 = 6` agents:
 
-The relative influence of each agent is controlled by the ``mu`` weights.
+1. :math:`K = 5` denoisers with denoising strengths
+   :math:`\\sigma_i \\in \\{10, 15, 25, 35, 50\\}/255`.
+2. The proximal operator of the L2 data-fidelity term.
+
+and the noise level of the image is :math:`\\sigma_\\eta = 40/255`, which does not
+match any of the denoisers.
+
+.. note::
+
+    The paper uses five DnCNN networks, each trained for one noise level.
+    The pretrained DnCNN weights available in deepinv are trained for a single
+    (small) noise level, so here each agent is instead a
+    :class:`deepinv.models.DRUNet` denoiser whose noise level is fixed to
+    :math:`\\sigma_i`.
 """
 
+# sphinx_gallery_tags = ["Denoising"]
+
+import math
 from pathlib import Path
 import torch
 import deepinv as dinv
-from deepinv.models import DnCNN, DRUNet
+from deepinv.models import DRUNet
 
-from deepinv.utils.demo import load_example
+from deepinv.utils import load_example
 from deepinv.utils.plotting import plot, plot_curves
-from deepinv.optim.prior import PnP, TVPrior
+from deepinv.optim.prior import PnP
 from deepinv.optim.data_fidelity import L2
 from deepinv.optim.optimizers import optim_builder
 
-# -----------------------------------------------------------------------------
+# %%
 # Configuration
-# -----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------------------
+#
 
-IMG_SIZE = 256
+IMG_SIZE = 128
 IMG_NAME = "barbara.jpeg"
-CHANNELS = 3  # 1 for grayscale, 3 for color
-DEVICE = dinv.utils.get_freer_gpu() if torch.cuda.is_available() else "cpu"
-NOISE_STD = 0.1
-BLUR_SIGMA = (2.0, 2.0)
-BLUR_ANGLE = 0.0
+CHANNELS = 1  # 1 for grayscale, 3 for color
+DEVICE = dinv.utils.get_device()
+RESULTS_DIR = Path(".") / "results" / "MACE_PnP_Multi_Agent"
+
+# Noise level of the image. None of the denoisers below is tuned for it.
+NOISE_STD = 40 / 255
+# Denoising strengths of the K denoisers (same values as in the paper).
+DENOISER_STDS = [10 / 255, 15 / 255, 25 / 255, 35 / 255, 50 / 255]
 
 # MACE Algorithm parameters
 MAX_ITER = 30
-RHO_MACE = 0.8 # Relaxation parameter for MACE (0 < rho <= 1)
-
-# Weights for agents: [L2_DataFidelity, PnP_DnCNN_Prior, TV_Prior]
-MU_MACE = [0.5, 0.49, 0.01] # Ensure sum to 1
+RHO_MACE = 0.8  # Relaxation parameter for MACE (0 < rho <= 1)
 STEPSIZE_MACE = 1.0
-LAMBDA_PNP = 1
-LAMBDA_TV = 1
-G_PARAM_PNP = NOISE_STD 
 
-# -----------------------------------------------------------------------------
-# Load Image and Define Physics
-# -----------------------------------------------------------------------------
+# %%
+# Load image and define physics
+# ----------------------------------------------------------------------------------------
+# The forward operator is the identity with additive white Gaussian noise.
 
 torch.manual_seed(0)
 
@@ -68,61 +81,82 @@ x_gt = load_example(
     device=DEVICE,
 )
 
-filter_kernel = dinv.physics.blur.gaussian_blur(sigma=BLUR_SIGMA, angle=BLUR_ANGLE)
-physics = dinv.physics.BlurFFT(
-    img_size=(CHANNELS, IMG_SIZE, IMG_SIZE),
-    filter=filter_kernel,
-    device=DEVICE,
-)
+physics = dinv.physics.Denoising(dinv.physics.GaussianNoise(sigma=NOISE_STD))
+y_noisy = physics(x_gt)
 
-y_clean = physics(x_gt)
-y_noisy = y_clean + NOISE_STD * torch.randn_like(y_clean)
+# %%
+# Define MACE agents
+# ----------------------------------------------------------------------------------------
+# The data-fidelity agent is the proximal operator of the L2 data-fidelity term.
+# With a stepsize of 1, it is the average :math:`(v + y) / 2` between its input
+# and the noisy image, as in the paper.
+#
+# Each prior agent is a denoiser with a fixed denoising strength :math:`\sigma_i`.
 
-# -----------------------------------------------------------------------------
-# Define MACE Agents
-# -----------------------------------------------------------------------------
+
+class FixedSigmaDenoiser(torch.nn.Module):
+    """Denoiser with a fixed denoising strength, whatever the requested noise level."""
+
+    def __init__(self, denoiser, sigma):
+        super().__init__()
+        self.denoiser = denoiser
+        self.sigma = sigma
+
+    def forward(self, x, *args, **kwargs):
+        return self.denoiser(x, self.sigma)
+
 
 # 1. Data Fidelity Agent (L2 Norm)
 data_fidelity_agent = L2()
 
-# 2. PnP Prior Agent (DnCNN Denoiser)
-dncnn_denoiser = DnCNN(
-    in_channels=CHANNELS,
-    out_channels=CHANNELS,
-    pretrained="download",
-    device=DEVICE,
-)
-pnp_agent = PnP(denoiser=dncnn_denoiser)
-
-# 3. TV Prior Agent
-tv_agent = TVPrior()
-
+# 2. PnP Prior Agents (one per denoising strength)
 drunet_denoiser = DRUNet(
     in_channels=CHANNELS,
     out_channels=CHANNELS,
     pretrained="download",
     device=DEVICE,
 )
-
-pnp_agent_drunet = PnP(denoiser=drunet_denoiser)
+denoisers = [FixedSigmaDenoiser(drunet_denoiser, sigma) for sigma in DENOISER_STDS]
 
 # Combine priors into a list for MACE
-prior_agents_list = [pnp_agent, tv_agent]
+prior_agents_list = [PnP(denoiser=denoiser) for denoiser in denoisers]
 
+# %%
+# Define the weights of the agents
+# ----------------------------------------------------------------------------------------
+# We use the weights proposed in the paper. The weight of each denoiser decreases
+# with the distance between its denoising strength :math:`\sigma_i` and the noise
+# level :math:`\sigma_\eta` of the image,
+#
+# .. math::
+#
+#     p_i = \exp\left(-\frac{(\sigma_\eta - \sigma_i)^2}{2h^2}\right), \qquad p_{K+1} = \sum_{i=1}^K p_i,
+#     \qquad \mu_i = \frac{p_i}{\sum_{j=1}^{K+1} p_j},
+#
+# where :math:`h = 5/255` and :math:`p_{K+1}` is the weight of the data-fidelity agent,
+# which balances the data-fidelity and the denoisers.
 
-# -----------------------------------------------------------------------------
-# Configure and Build MACE Optimizer
-# -----------------------------------------------------------------------------
+H = 5 / 255
+p_denoisers = [
+    math.exp(-((NOISE_STD - sigma) ** 2) / (2 * H**2)) for sigma in DENOISER_STDS
+]
+p_data_fidelity = sum(p_denoisers)
+
+# Weights for agents: [L2_DataFidelity, PnP_Prior_1, ..., PnP_Prior_K] (sum to 1)
+MU_MACE = [p / (2 * p_data_fidelity) for p in [p_data_fidelity] + p_denoisers]
+print("MACE weights:", [round(mu, 3) for mu in MU_MACE])
+
+# %%
+# Configure and build the MACE optimizer
+# ----------------------------------------------------------------------------------------
+#
 
 params_algo_mace = {
     "stepsize": STEPSIZE_MACE,
-    "g_param": G_PARAM_PNP,
+    "g_param": NOISE_STD,
     "rho": RHO_MACE,
     "mu": [MU_MACE],
-    "lambda_0": LAMBDA_PNP,
-    "lambda_1": LAMBDA_TV
 }
-
 
 mace_reconstructor = optim_builder(
     iteration="MACE",
@@ -134,37 +168,60 @@ mace_reconstructor = optim_builder(
     verbose=True,
     params_algo=params_algo_mace,
     get_output=lambda X: X["est"][0],
-    custom_init=lambda y, p: {"est": (p.A_adjoint(y),)}
+    custom_init=lambda y, p: {"est": (p.A_adjoint(y),)},
 )
 
-# -----------------------------------------------------------------------------
-# Run Reconstruction and Evaluate
-# -----------------------------------------------------------------------------
+# %%
+# Run reconstruction and evaluate
+# ----------------------------------------------------------------------------------------
+# We compare MACE with each denoiser applied alone to the noisy image, and with
+# the baseline of the paper: the weighted average of the outputs of the denoisers,
+# using the same weights as MACE (without the data-fidelity agent).
 
 print("Running MACE reconstruction...")
-x_mace, metrics_mace = mace_reconstructor(y_noisy, physics, x_gt=x_gt, compute_metrics=True)
+x_mace, metrics_mace = mace_reconstructor(
+    y_noisy, physics, x_gt=x_gt, compute_metrics=True
+)
 
-x_linear = physics.A_adjoint(y_noisy) # For comparison
+with torch.no_grad():
+    x_denoisers = [denoiser(y_noisy) for denoiser in denoisers]
+x_baseline = (
+    sum(p * x for p, x in zip(p_denoisers, x_denoisers, strict=True)) / p_data_fidelity
+)
 
-# -----------------------------------------------------------------------------
-# Results and Visualization
-# -----------------------------------------------------------------------------
+# %%
+# Results and visualization
+# ----------------------------------------------------------------------------------------
+#
 
 psnr_metric = dinv.metric.PSNR()
-print(f"Linear reconstruction PSNR: {psnr_metric(x_linear, x_gt).item():.2f} dB")
-print(f"MACE reconstruction PSNR  : {psnr_metric(x_mace, x_gt).item():.2f} dB")
-
-RESULTS_DIR = Path("./results/MACE_PnP_Multi_Agent")
-RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+print(f"Noisy image PSNR: {psnr_metric(y_noisy, x_gt).item():.2f} dB")
+for sigma, x_denoiser in zip(DENOISER_STDS, x_denoisers, strict=True):
+    print(
+        f"Denoiser (sigma = {round(sigma * 255)}/255) PSNR: {psnr_metric(x_denoiser, x_gt).item():.2f} dB"
+    )
+print(
+    f"Baseline (weighted average) PSNR: {psnr_metric(x_baseline, x_gt).item():.2f} dB"
+)
+print(f"MACE reconstruction PSNR: {psnr_metric(x_mace, x_gt).item():.2f} dB")
 
 plot(
-    [x_gt, y_noisy, x_linear, x_mace],
-    titles=["Ground Truth", "Blurred and Noisy", "Linear Adjoint", "MACE (L2 + PnP + TV)"],
+    [x_gt, y_noisy, x_denoisers[3], x_denoisers[4], x_baseline, x_mace],
+    titles=[
+        "Ground Truth",
+        "Noisy (40/255)",
+        "Denoiser 35/255",
+        "Denoiser 50/255",
+        "Baseline",
+        "MACE",
+    ],
     save_dir=RESULTS_DIR / "images",
     show=True,
 )
 
-
 plot_curves(metrics_mace, save_dir=RESULTS_DIR / "curves", show=True)
 
-
+# %%
+# :References:
+#
+# .. footbibliography::
