@@ -666,7 +666,6 @@ class LinearPhysics(Physics):
         max_iter: int = 100,
         tol: float = 1e-3,
         verbose: bool = True,
-        rng: torch.Generator | None = None,
         **kwargs,
     ) -> torch.Tensor:
         r"""

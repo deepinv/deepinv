@@ -132,6 +132,8 @@ class PhysicsGenerator(nn.Module):
         """
 
         def step(batch_size: int, rng: torch.Generator, **kwargs):
+            # `rng` is the PhysicsGenerator's rng, that is always defined at initialization.
+            # It can also be seeded with the seed argument of the PhysicsGenerator.step method.
             seed_self = _get_seed(rng)
             seed_other = _get_seed(rng)
 

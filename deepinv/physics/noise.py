@@ -165,7 +165,7 @@ class NoiseModel(nn.Module):
         if device is not None and self.rng is not None:
             state = self.rng.get_state()
             # Move the generator to the specified device
-            seed = _get_seed(self.rng)
+            seed = _get_seed(self.rng)  # only used if rng.set_state fails
             self.rng = _get_generator(rng=seed, device=device)
             try:
                 self.rng.set_state(state)
