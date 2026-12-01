@@ -164,9 +164,9 @@ dinv.utils.plot(
 # :math:`\sigma\sqrt{\pi/2} \approx 0.094`. Noise2Void therefore reproduces this offset
 # instead of removing it.
 
-for name in ["CT", "MRI mag"]:
+for name in ["CT", "MRI (magnitude)"]:
     means = [f"{results[name][k][..., :3, :].mean().item():.3f}" for k in cols]
-    print(f"{name:8s} bkg mean ({', '.join(labels)}) = {', '.join(means)}")
+    print(f"{name:16s} bkg mean ({', '.join(labels)}) = {', '.join(means)}")
 
 # %%
 # Loss curves
