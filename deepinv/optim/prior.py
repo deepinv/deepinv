@@ -820,7 +820,7 @@ class AnatomicalPrior(Prior):
             width,
         )
 
-        differences = x.unsquesoeze(2) - patches
+        differences = x.unsqueeze(2) - patches
 
         weights = self.weights.to(dtype=x.dtype)
 
