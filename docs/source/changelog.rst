@@ -41,7 +41,7 @@ Fixed
 - Fix the pinhole of :class:`deepinv.physics.generator.ConfocalBlurGenerator3D`, now sampled on the pixel grid with the right radius (:gh:`1501` by `Florian Sarron`_)
 - Fix the differentiability of :class:`deepinv.physics.generator.DiffractionBlurGenerator3D` and :class:`deepinv.physics.generator.ConfocalBlurGenerator3D` (:gh:`1501` by `Florian Sarron`_)
 - Compute per-sample statistics in :class:`deepinv.loss.metric.Metric` when ``norm_inputs="standardize"``, instead of statistics over the whole batch (:gh:`1317` by `digvijaysing`_)
-- Fix :class:`deepinv.physics.StructuredRandom` on 2D signals: the default DST-I now mixes both spatial dimensions, so cropping (undersampling) no longer leaves whole image rows unmeasured, and the default diagonals are sized for zero-padding (oversampling), which previously raised a shape error (:gh:`TBD` by `Arash Parsa`_)
+- Fix :class:`deepinv.physics.StructuredRandom` on 2D signals: the default DST-I now mixes both spatial dimensions, so cropping (undersampling) no longer leaves whole image rows unmeasured, and the default diagonals are sized for zero-padding (oversampling), which previously raised a shape error (:gh:`1535` by `Arash Parsa`_)
 
 
 
