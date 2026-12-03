@@ -57,5 +57,7 @@ jobs:
             Review this pull request by following the instructions in
             .claude/skills/ai-review/SKILL.md exactly. The summary comment must start with the banner
             "AI REVIEW - SOME SUGGESTIONS MIGHT BE WRONG, ASK MAINTAINERS IN DOUBT".
+            Read inline review comments with exactly this command (no extra flags):
+            gh api --paginate repos/${{ github.repository }}/pulls/${{ github.event.issue.number }}/comments
           claude_args: >-
-            --allowedTools "Read,Glob,Grep,Write,mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*)"
+            --allowedTools "Read,Glob,Grep,Write,mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api --paginate repos/${{ github.repository }}/pulls/${{ github.event.issue.number }}/comments)"
