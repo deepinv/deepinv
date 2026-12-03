@@ -5,6 +5,8 @@ from .utils import (
     get_weights_url,
     conv_nd,
     fix_dim,
+    batchnorm_nd,
+    instancenorm_nd,
     initialize_3d_from_2d,
     load_state_dict_from_url,
 )
@@ -17,7 +19,7 @@ class DnCNN(Denoiser):
 
     The architecture was introduced by :footcite:t:`zhang2017beyond` and is composed of a series of
     convolutional layers with ReLU activation functions. The number of layers can be specified by the user. Unlike the
-    original paper, this implementation does not include batch normalization layers.
+    original paper, this implementation does not include batch normalization layers as default.
 
     The network can be initialized with pretrained weights, which can be downloaded from an online repository. The
     pretrained weights are trained with the default parameters of the network, i.e. 20 layers, 64 channels and biases.
@@ -37,6 +39,8 @@ class DnCNN(Denoiser):
     :param bool pretrained_2d_isotropic: when loading 2D pretrained weights into a 3D network, whether to initialize the 3D kernels isotropically. By default the weights are loaded axially, i.e., by initializing the central slice of the 3D kernels with the 2D weights.
     :param torch.device, str device: Device to put the model on.
     :param str, int dim: Whether to build 2D or 3D network (if str, can be "2", "2d", "3D", etc.)
+    :param str, None norm: Normalization applied after each intermediate convolutional layer. Use ``"batch_norm"`` for batch normalization, ``"instance_norm"`` for
+        instance normalization, or ``None`` for no normalization. Default: ``None``.
     """
 
     def __init__(
@@ -50,11 +54,21 @@ class DnCNN(Denoiser):
         pretrained_2d_isotropic: bool = False,
         device: torch.device | str = "cpu",
         dim: int | str = 2,
+        norm: str | None = None,
     ):
         super(DnCNN, self).__init__()
+        if norm not in ("batch_norm", "instance_norm", None):
+            raise ValueError(
+                f"norm must be one of (batch_norm, instance_norm, None), got {norm}"
+            )
 
         dim = fix_dim(dim)
 
+        norm_layer = {
+            "batch_norm": batchnorm_nd(dim),
+            "instance_norm": instancenorm_nd(dim),
+            None: nn.Identity,
+        }[norm]
         conv = conv_nd(dim)
 
         self.depth = depth
@@ -71,13 +85,19 @@ class DnCNN(Denoiser):
         self.out_conv = conv(
             nf, out_channels, kernel_size=3, stride=1, padding=1, bias=bias
         )
-
+        self.norm_list = nn.ModuleList([norm_layer(nf) for _ in range(self.depth - 2)])
         self.nl_list = nn.ModuleList(
             [nn.ReLU(inplace=True) for _ in range(self.depth - 1)]
         )
 
         if pretrained is not None:
             if pretrained.startswith("download"):
+                if norm is not None:
+                    raise ValueError(
+                        "Pre-trained weights are only available for DnCNN when `norm=None`. "
+                        "Set `norm=None`, use `pretrained=None`, or provide a path to "
+                        "compatible pretrained weights."
+                    )
                 if dim == 3 and pretrained in (
                     "download",
                     "download_lipschitz",
@@ -135,6 +155,7 @@ class DnCNN(Denoiser):
 
         for i in range(self.depth - 2):
             x_l = self.conv_list[i](x1)
+            x_l = self.norm_list[i](x_l)
             x1 = self.nl_list[i + 1](x_l)
 
         return self.out_conv(x1) + x
