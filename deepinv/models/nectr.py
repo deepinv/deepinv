@@ -15,31 +15,31 @@ class NECTR_Base(Denoiser):
 
     Subclasses define the feature map :meth:`pre_activation` and the weight network :meth:`N_theta`.
 
-    :param str nlm_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
+    :param str agg_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
         ``"symm_uncached"``.
     :param torch.device, str device: device to run the model on.
     """
 
-    NLM_TYPES = ("non_symm", "symm_cached", "symm_uncached")
+    AGG_TYPES = ("non_symm", "symm_cached", "symm_uncached")
 
-    def __init__(self, nlm_type: str, device: torch.device | str = None, blind: bool = False, 
+    def __init__(self, agg_type: str, device: torch.device | str | None = None, blind: bool = False, 
                  reference: torch.Tensor | None = None, window_rad: int = 7, in_channel: int = 3):
         super().__init__()
 
         self.sigma = 1
         self.blind = blind
         self.hold_cache = {}
-        if nlm_type.lower() not in self.NLM_TYPES:
+        if agg_type.lower() not in self.AGG_TYPES:
             warnings.warn(
-                f"Unknown nlm_type {nlm_type!r}, expected one of {self.NLM_TYPES}. "
-                f"Falling back to nlm_type='non_symm'."
+                f"Unknown agg_type {agg_type!r}, expected one of {self.AGG_TYPES}. "
+                f"Falling back to agg_type='non_symm'."
             )
-            nlm_type = "non_symm"
+            agg_type = "non_symm"
         self.reference = reference
 
         self.window_rad = window_rad
         self.in_channel = in_channel
-        self.nlm_type = nlm_type.lower()
+        self.agg_type = agg_type.lower()
         self.device = device
 
     @staticmethod
@@ -59,7 +59,7 @@ class NECTR_Base(Denoiser):
             return "control_sigmoid"
         return output_activation
 
-    def _get_reference(self, x, reference=None):
+    def _get_reference(self, x: torch.Tensor, reference: torch.Tensor | None = None) -> torch.Tensor:
         r"""
         Return the guide image: ``reference`` if given, else ``self.reference``, else ``x``.
 
@@ -111,11 +111,11 @@ class NECTR_Base(Denoiser):
         r = self.window_rad
         return t[:, :, r + dx : r + dx + H, r + dy : r + dy + W]
 
-    def nlm(
+    def aggregation(
         self, x, reference=None, sigma=None, store_cache=False, accum=False
-    ) -> torch.Tensor:
+    ):
         r"""
-        Apply the normalized non-local filter :math:`\hat{x} = D^{-1} W x`, with :math:`D = \mathrm{diag}(W\mathbf{1})`.
+        Apply the aggregation filter :math:`\hat{x} = D^{-1} W x`, with :math:`D = \mathrm{diag}(W\mathbf{1})`.
 
         Only half of the search window is evaluated by :meth:`N_theta`. The weights for the opposite offsets are
         recovered by shifting, so :math:`W` is symmetric. If ``self.hold_cache`` is not empty, the cached weights are
@@ -135,6 +135,7 @@ class NECTR_Base(Denoiser):
         U = torch.zeros_like(x)
         Z = torch.zeros_like(x)
 
+        padded_reference = None
         if not self.hold_cache:
             reference = self.pre_activation(
                 self._get_reference(x, reference), sigma=sigma
@@ -176,13 +177,7 @@ class NECTR_Base(Denoiser):
 
     def forward_symm(self, x, reference=None, sigma=None, accum=False):
         r"""
-        Apply a symmetric, row-stochastic version of the non-local filter.
-
-        With :math:`S = D^{-1/2} W D^{-1/2}` and :math:`\alpha = \max_i (S\mathbf{1})_i`, this returns
-
-        .. math::
-
-            \hat{x} = \frac{1}{\alpha} S x + \mathrm{diag}\Big(\mathbf{1} - \frac{1}{\alpha} S\mathbf{1}\Big) x.
+        Apply a symmetric, doubly-stochastic version of the aggregation filter.
 
         The weights are computed once and cached for the three filtering steps.
 
@@ -221,25 +216,25 @@ class NECTR_Base(Denoiser):
     def _symm(self, x, reference, sigma, store_cache):
         r"""Shared computation of :meth:`forward_symm` and :meth:`forward_symm_naive`."""
         one = torch.ones_like(x)
-        _, D = self.nlm(
+        _, D = self.aggregation(
             one, reference, sigma=sigma, store_cache=store_cache, accum=True
         )
         sqrt_D = torch.sqrt(D)
 
         # S 1 and its supremum alpha
-        one_hat = sqrt_D * self.nlm(1.0 / sqrt_D, reference, sigma=sigma)
+        one_hat = sqrt_D * self.aggregation(1.0 / sqrt_D, reference, sigma=sigma)
         alpha = torch.amax(one_hat, dim=[2, 3], keepdim=True)
 
-        x1 = sqrt_D * self.nlm(x / sqrt_D, reference, sigma=sigma) / alpha
+        x1 = sqrt_D * self.aggregation(x / sqrt_D, reference, sigma=sigma) / alpha
         x_tilde = (one - one_hat / alpha) * x
 
         return x1 + x_tilde, D
 
-    def forward(self, x, sigma=None, *args, reference=None, **kwargs):
+    def forward(self, x: torch.Tensor, sigma: float | list[float] | torch.Tensor | None = None, *args, reference=None, **kwargs) -> torch.Tensor:
         r"""
         Apply the NECTR denoiser.
 
-        ``nlm_type="non_symm"`` applies :meth:`nlm`, ``"symm_cached"`` applies :meth:`forward_symm` and
+        ``agg_type="non_symm"`` applies :meth:`aggregation`, ``"symm_cached"`` applies :meth:`forward_symm` and
         ``"symm_uncached"`` applies :meth:`forward_symm_naive`.
 
         :param torch.Tensor x: noisy image of shape ``(B, C, H, W)``.
@@ -248,12 +243,12 @@ class NECTR_Base(Denoiser):
             ``x`` is used.
         :return: (:class:`torch.Tensor`) denoised image of shape ``(B, C, H, W)``.
         """
-        if self.nlm_type == "symm_cached":
+        if self.agg_type == "symm_cached":
             return self.forward_symm(x, reference, sigma)
-        elif self.nlm_type == "symm_uncached":
+        elif self.agg_type == "symm_uncached":
             return self.forward_symm_naive(x, reference, sigma)
         else:
-            return self.nlm(x, reference, sigma)
+            return self.aggregation(x, reference, sigma)
 
 
 
@@ -261,7 +256,7 @@ class NECTR(NECTR_Base):
     r"""
     NECTR non-local convolutional kernel denoiser.
 
-    Nonexpansive learned non-local means denoiser introduced by :footcite:t:`sinha2026trainable`, adapted from the
+    Nonexpansive learned denoiser introduced by :footcite:t:`sinha2026trainable`, adapted from the
     `official implementation <https://github.com/arghyasinha/nectr>`_ (Model 1, lightweight CNN). A CNN predicts
     non-negative pairwise weights over a search window, and the output is the weighted average of the input pixels.
 
@@ -278,7 +273,7 @@ class NECTR(NECTR_Base):
         ``"exp"`` or ``"sig"``.
     :param bool blind: if ``False``, the noise level is given to the network and ``sigma`` is required.
     :param torch.Tensor reference: default guide image used to compute the weights. If ``None``, the input is used.
-    :param str nlm_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
+    :param str agg_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
         ``"symm_uncached"``.
 
     |sep|
@@ -298,7 +293,7 @@ class NECTR(NECTR_Base):
 
     def __init__(
         self,
-        device: torch.device | str = None,
+        device: torch.device | str | None = None,
         model_type: str = "concat",
         residual_depth: int = 3,
         proj_depth: int = 3,
@@ -309,9 +304,9 @@ class NECTR(NECTR_Base):
         output_activation: str = "control_sigmoid",
         blind: bool = False,
         reference: torch.Tensor | None = None,
-        nlm_type: str = "non_symm",
+        agg_type: str = "non_symm",
     ):
-        super(NECTR, self).__init__(nlm_type, device, blind, reference, window_rad, in_channel)
+        super(NECTR, self).__init__(agg_type, device, blind, reference, window_rad, in_channel)
         self.model_type = model_type
 
         self.residual_depth = residual_depth
@@ -430,7 +425,7 @@ class NECTR(NECTR_Base):
 
 class NECTRUNet(NECTR_Base):
     r"""
-    NECTR non-local kernel denoiser with a U-Net weight network.
+    NECTR denoiser with a U-Net weight prediction network.
 
     Variant of :class:`deepinv.models.NECTR` (:footcite:t:`sinha2026trainable`) where :math:`N_\theta` is a
     :class:`deepinv.models.UNet` applied to the pair of guide images.
@@ -443,7 +438,7 @@ class NECTRUNet(NECTR_Base):
     :param str output_activation: only ``"control_sigmoid"`` is supported.
     :param bool blind: if ``False``, the noise level is given to the network and ``sigma`` is required.
     :param torch.Tensor reference: default guide image used to compute the weights. If ``None``, the input is used.
-    :param str nlm_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
+    :param str agg_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
         ``"symm_uncached"``.
 
     |sep|
@@ -463,16 +458,16 @@ class NECTRUNet(NECTR_Base):
 
     def __init__(
         self,
-        device: torch.device | str = None,
+        device: torch.device | str | None = None,
         in_channel: int = 3,
         scales: int = 4,
         window_rad: int = 7,
         output_activation: str = "control_sigmoid",
         blind: bool = False,
         reference: torch.Tensor | None = None,
-        nlm_type: str = "non_symm",
+        agg_type: str = "non_symm",
     ):
-        super(NECTRUNet, self).__init__(nlm_type, device, blind)
+        super(NECTRUNet, self).__init__(agg_type, device, blind, reference, window_rad, in_channel)
 
         self.scales = scales
         self.output_activation = self._check_output_activation(
