@@ -51,52 +51,47 @@
 
 ## deepinv Conventions
 
-- Treat `pyproject.toml` and the contributing guidelines (`docs/source/contributing.rst`,
-  section "Contributing style guides") as authoritative. Read them before public API changes.
-- Keep Python code compliant with Black and Ruff.
-- Respect Ruff's configured banned imports and APIs rather than bypassing them.
-- Use typing consistently with neighboring public APIs.
-- Use deepinv's existing reStructuredText docstring conventions.
-- For public classes and functions, check whether exports, API documentation,
-  User Guide entries, and changelog entries are required.
-- Do not fabricate a PR number for the changelog.
-- Validate user inputs with explicit exceptions (`ValueError`, `TypeError`), never `assert`.
-  Do not silence lint rules about asserts with `noqa`.
-- No mutable default arguments (e.g. dicts or lists).
-- Every operation must be batched.
-- `nn.Module`s (e.g. physics) must not store `device` or `dtype` attributes; only tensors,
-  parameters and buffers carry them.
-- Import optional dependencies in a try/except with the message
+The contributing guidelines in `docs/source/contributing.rst` are authoritative; if this file
+disagrees with them, they win. The rules below apply to almost every change.
+
+- Keep Python code compliant with Black and Ruff; respect Ruff's banned imports and APIs.
+- Use typing and reST docstrings consistent with neighboring public APIs.
+- Validate user inputs with explicit exceptions (`ValueError`, `TypeError`), never `assert`;
+  do not silence assert lint rules with `noqa`.
+- No mutable default arguments. Every operation must be batched.
+- `nn.Module`s (e.g. physics) must not store `device` or `dtype` attributes.
+- Optional dependencies: import in try/except with
   `to use ..., x is required. Install it using...`.
-- Write ASCII only in new code comments and docstrings, unless the math needs otherwise.
+- Never break a public API silently: deprecate first (see below).
+- For public classes and functions, check whether exports, API docs, User Guide entries and a
+  changelog entry are needed. Do not fabricate a PR number for the changelog.
+- ASCII only in new code comments.
 
-## Deprecations
+Read the matching section of `docs/source/contributing.rst` when the task involves:
 
-- Never break a public API silently. Keep the old behaviour as default, add an opt-in to the
-  new one, a deprecation notice in the docstring, and a warning using the helpers in
-  `deepinv/utils/decorators.py` (`_deprecated_class`, `_deprecated_func`,
-  `_deprecated_func_replaced_by`, `_deprecated_argument`, `_deprecated_alias`,
-  `_deprecate_attribute`).
-- Add a changelog entry when deprecating and when finally removing the feature.
+| Task | Section |
+|---|---|
+| Docstrings or examples (`examples/`) | Docstring Guidelines |
+| Deprecating or changing a public API | Backwards Compatibility |
+| New physics operator | Contributing new physics |
+| New dataset | Contributing new datasets |
+| Changelog entry | 6. Log your changes |
+| API reference, User Guide, docs build | 4. Write docs |
+| Copying external code, new dependencies | General technical details |
+| Reviewing a PR | How to review PRs (or use the `ai-review` skill) |
 
 ## Tests
 
-- Behavioral changes should normally have a test.
-- Bug fixes should include a regression test when practical.
-- Prefer adding cases to an existing generic or parametrized test over creating
-  redundant test machinery (e.g. new linear physics: add to `OPERATORS` and `find_operator`
-  in `deepinv/tests/test_physics.py`).
-- Tests must check that the code does what it claims (values, convergence, limit cases),
-  not only that it runs.
-- Dataset tests must mock IO (e.g. `os.listdir`), since CI cannot download the data.
-- `:Example:` blocks in docstrings run as doctests during the docs build; keep them small and
-  correct.
-- To check docs, build only what changed: from `docs/`, `PATTERN=<path> make html-pattern`,
-  or `make html-fast` (no examples). Avoid a full `make html` unless asked.
-- Run the narrowest test that demonstrates the requested behavior first.
-- Run broader tests only when the affected surface justifies them.
+- Behavioral changes should normally have a test; bug fixes a regression test when practical.
+- Prefer adding cases to an existing generic or parametrized test (e.g. a registry such as
+  `OPERATORS` in `deepinv/tests/test_physics.py`) over new test machinery.
+- Tests must check that the code does what it claims, not only that it runs.
+- Run the narrowest test that demonstrates the requested behavior first; run broader tests
+  only when the affected surface justifies them.
 - Run Black and Ruff only on touched Python files during iteration unless broader
   validation is explicitly requested.
+- Docstring `:Example:` blocks run as doctests. Check docs by building only what changed
+  (see "4. Write docs"); avoid a full `make html` unless asked.
 
 ## Environment
 
