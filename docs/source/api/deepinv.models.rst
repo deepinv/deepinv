@@ -88,6 +88,7 @@ Deep Architectures
    deepinv.models.FFDNet
    deepinv.models.NECTR
    deepinv.models.NECTRUNet
+   deepinv.models.NECTR_Base
 
 Model Utils
 -----------

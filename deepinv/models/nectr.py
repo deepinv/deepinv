@@ -22,8 +22,15 @@ class NECTR_Base(Denoiser):
 
     AGG_TYPES = ("non_symm", "symm_cached", "symm_uncached")
 
-    def __init__(self, agg_type: str, device: torch.device | str | None = None, blind: bool = False, 
-                 reference: torch.Tensor | None = None, window_rad: int = 7, in_channel: int = 3):
+    def __init__(
+        self,
+        agg_type: str,
+        device: torch.device | str | None = None,
+        blind: bool = False,
+        reference: torch.Tensor | None = None,
+        window_rad: int = 7,
+        in_channel: int = 3,
+    ):
         super().__init__()
 
         self.sigma = 1
@@ -59,7 +66,9 @@ class NECTR_Base(Denoiser):
             return "control_sigmoid"
         return output_activation
 
-    def _get_reference(self, x: torch.Tensor, reference: torch.Tensor | None = None) -> torch.Tensor:
+    def _get_reference(
+        self, x: torch.Tensor, reference: torch.Tensor | None = None
+    ) -> torch.Tensor:
         r"""
         Return the guide image: ``reference`` if given, else ``self.reference``, else ``x``.
 
@@ -122,8 +131,8 @@ class NECTR_Base(Denoiser):
         used instead of evaluating :meth:`N_theta`.
 
         :param torch.Tensor x: image to filter, of shape ``(B, C, H, W)``.
-        :param torch.Tensor reference: guide image used to compute the weights. If ``None``, see
-            :meth:`_get_reference`.
+        :param torch.Tensor reference: guide image used to compute the weights. If ``None``,
+            ``self.reference`` or ``x`` is used.
         :param float, torch.Tensor sigma: noise level. Required when ``blind=False``.
         :param bool store_cache: if ``True``, store the computed weights in ``self.hold_cache``.
         :param bool accum: if ``True``, also return the normalization constants :math:`W\mathbf{1}`.
@@ -182,8 +191,8 @@ class NECTR_Base(Denoiser):
         The weights are computed once and cached for the three filtering steps.
 
         :param torch.Tensor x: image to filter, of shape ``(B, C, H, W)``.
-        :param torch.Tensor reference: guide image used to compute the weights. If ``None``, see
-            :meth:`_get_reference`.
+        :param torch.Tensor reference: guide image used to compute the weights. If ``None``,
+            ``self.reference`` or ``x`` is used.
         :param float, torch.Tensor sigma: noise level. Required when ``blind=False``.
         :param bool accum: if ``True``, also return :math:`D`.
         :return: ``x_hat``, or ``(x_hat, D)`` if ``accum=True``, both of shape ``(B, C, H, W)``.
@@ -203,8 +212,8 @@ class NECTR_Base(Denoiser):
         Same as :meth:`forward_symm`, but without the weight cache (the weight network is evaluated three times).
 
         :param torch.Tensor x: image to filter, of shape ``(B, C, H, W)``.
-        :param torch.Tensor reference: guide image used to compute the weights. If ``None``, see
-            :meth:`_get_reference`.
+        :param torch.Tensor reference: guide image used to compute the weights. If ``None``,
+            ``self.reference`` or ``x`` is used.
         :param float, torch.Tensor sigma: noise level. Required when ``blind=False``.
         :param bool accum: if ``True``, also return :math:`D`.
         :return: ``x_hat``, or ``(x_hat, D)`` if ``accum=True``, both of shape ``(B, C, H, W)``.
@@ -230,7 +239,14 @@ class NECTR_Base(Denoiser):
 
         return x1 + x_tilde, D
 
-    def forward(self, x: torch.Tensor, sigma: float | list[float] | torch.Tensor | None = None, *args, reference=None, **kwargs) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        sigma: float | list[float] | torch.Tensor | None = None,
+        *args,
+        reference=None,
+        **kwargs,
+    ) -> torch.Tensor:
         r"""
         Apply the NECTR denoiser.
 
@@ -249,7 +265,6 @@ class NECTR_Base(Denoiser):
             return self.forward_symm_naive(x, reference, sigma)
         else:
             return self.aggregation(x, reference, sigma)
-
 
 
 class NECTR(NECTR_Base):
@@ -273,7 +288,7 @@ class NECTR(NECTR_Base):
         ``"exp"`` or ``"sig"``.
     :param bool blind: if ``False``, the noise level is given to the network and ``sigma`` is required.
     :param torch.Tensor reference: default guide image used to compute the weights. If ``None``, the input is used.
-    :param str agg_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
+    :param str agg_type: filter applied by :meth:`forward <deepinv.models.NECTR_Base.forward>`, one of ``"non_symm"``, ``"symm_cached"`` or
         ``"symm_uncached"``.
 
     |sep|
@@ -306,7 +321,9 @@ class NECTR(NECTR_Base):
         reference: torch.Tensor | None = None,
         agg_type: str = "non_symm",
     ):
-        super(NECTR, self).__init__(agg_type, device, blind, reference, window_rad, in_channel)
+        super(NECTR, self).__init__(
+            agg_type, device, blind, reference, window_rad, in_channel
+        )
         self.model_type = model_type
 
         self.residual_depth = residual_depth
@@ -438,7 +455,7 @@ class NECTRUNet(NECTR_Base):
     :param str output_activation: only ``"control_sigmoid"`` is supported.
     :param bool blind: if ``False``, the noise level is given to the network and ``sigma`` is required.
     :param torch.Tensor reference: default guide image used to compute the weights. If ``None``, the input is used.
-    :param str agg_type: filter applied by :meth:`forward`, one of ``"non_symm"``, ``"symm_cached"`` or
+    :param str agg_type: filter applied by :meth:`forward <deepinv.models.NECTR_Base.forward>`, one of ``"non_symm"``, ``"symm_cached"`` or
         ``"symm_uncached"``.
 
     |sep|
@@ -467,7 +484,9 @@ class NECTRUNet(NECTR_Base):
         reference: torch.Tensor | None = None,
         agg_type: str = "non_symm",
     ):
-        super(NECTRUNet, self).__init__(agg_type, device, blind, reference, window_rad, in_channel)
+        super(NECTRUNet, self).__init__(
+            agg_type, device, blind, reference, window_rad, in_channel
+        )
 
         self.scales = scales
         self.output_activation = self._check_output_activation(
