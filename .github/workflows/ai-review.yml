@@ -1,0 +1,65 @@
+# AI code review on demand.
+# A maintainer comments `/ai-review` on a pull request and Claude reviews it,
+# posting inline comments on the issues it finds (or one summary comment if none).
+#
+# Setup (once):
+#   1. Install the Claude GitHub App on deepinv/deepinv: https://github.com/apps/claude
+#   2. Run `claude setup-token` locally and save the output as the repository
+#      secret CLAUDE_CODE_OAUTH_TOKEN (Settings > Secrets and variables > Actions).
+
+name: AI Review
+
+on:
+  issue_comment:
+    types: [created]
+  # TEMP: lets this workflow run on the PR that adds it, for testing before merge.
+  # Remove this trigger (and the matching bits marked TEMP below) before merging.
+  pull_request:
+    types: [opened, synchronize]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Only on PRs, only when the comment starts with /ai-review,
+    # and only for maintainers (people with a role on the repo).
+    # TEMP: `github.event_name == 'pull_request' ||` lets the test trigger through.
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/ai-review') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - name: Acknowledge the request
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST \
+            repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions \
+            -f content=eyes
+
+      # On /ai-review this checks out the default branch (not the PR head), so code
+      # from forks is never checked out or executed. Claude reads the PR diff
+      # through the GitHub API.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          # TEMP: `github.event.pull_request.number ||` covers the test trigger.
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number || github.event.issue.number }}"
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
