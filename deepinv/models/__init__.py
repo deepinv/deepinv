@@ -20,6 +20,7 @@ from .equivariant import EquivariantDenoiser, EquivariantReconstructor
 from .epll import EPLLDenoiser
 from .restormer import Restormer
 from .icnn import ICNN
+from .lpn import LPN
 from .gan import (
     PatchGANDiscriminator,
     ESRGANDiscriminator,
