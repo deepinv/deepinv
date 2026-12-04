@@ -1,4 +1,5 @@
 from __future__ import annotations
+from deepinv.utils.rng import _fork_rng, _get_seed
 from typing import Iterable
 import torch
 from deepinv.transform.base import Transform, TransformParam
@@ -74,11 +75,12 @@ class CPABDiffeomorphism(Transform):
 
         :param torch.Tensor x: input image
         """
-        return {
-            "diffeo": self.cpab.sample_transformation(
+        with _fork_rng(torch_global=True):
+            torch.manual_seed(_get_seed(self.rng))
+            transformations = self.cpab.sample_transformation(
                 self.n_trans * (1 if self.constant_batch else len(x))
             )
-        }
+        return {"diffeo": transformations}
 
     def _transform(
         self,
