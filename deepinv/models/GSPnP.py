@@ -129,7 +129,7 @@ class GSDRUNet(GSPnP):
         ):
             raise ValueError(
                 f"The pretrained weights of {type(self).__name__} are only available for "
-                f"in_channels=out_channels in {sorted(self._weights_files)} and act_mode='{self._weights_act_mode}'."
+                f"in_channels in {sorted(self._weights_files)} and act_mode='{self._weights_act_mode}'."
             )
 
         denoiser = DRUNet(
