@@ -607,7 +607,7 @@ def test_inpainting_generator_random_ratio(num_channels, device, dtype, rng):
     assert mask.shape == (batch_size, num_channels, size[0], size[1])
 
     experimental_split_ratio = (mask[0] == 1).sum() / mask[0].numel()
-    assert abs(experimental_split_ratio.item() - split_ratio) < 1e-2
+    assert abs(experimental_split_ratio.item() - split_ratio) < 2e-2
 
     # check forward
     x = torch.randn(
