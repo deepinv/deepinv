@@ -13,6 +13,7 @@ Algorithms
    :template: myclass_template.rst
    :nosignatures:
 
+   deepinv.optim_v2.BaseOptim
    deepinv.optim_v2.PGD
    deepinv.optim_v2.ADMM
 
