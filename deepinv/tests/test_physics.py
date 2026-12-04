@@ -1694,7 +1694,7 @@ def test_linear_physics_Avjp(device, rng):
     func = lambda x: loss(x, torch.ones_like(physics(x)), physics)[0]
     grad_value = torch.func.grad(func)(x)
     jvp_value = loss.grad(x, torch.ones_like(physics(x)), physics)
-    assert torch.isclose(grad_value[0], jvp_value, rtol=1e-5).all()
+    torch.testing.assert_close(grad_value[0], jvp_value[0], rtol=1e-6, atol=1e-6)
 
 
 def test_physics_Avjp(device):
