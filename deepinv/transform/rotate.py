@@ -140,7 +140,7 @@ class RotateViaShear(Transform):
 
     def _get_params(self, x: torch.Tensor) -> dict:
         """Randomly generate rotation angles."""
-        theta = torch.arange(0, self.limits, self.multiples, device=self.rng.device)
+        theta = torch.arange(0, self.limits, self.multiples, device=x.device)
         if not self.positive:
             theta = torch.cat((theta, -theta))
 

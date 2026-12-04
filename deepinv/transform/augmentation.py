@@ -45,12 +45,7 @@ class RandomNoise(Transform):
         else:
             sigma = [self.sigma] * self.n_trans
         # TODO reproducible, different rng when self.n_trans > 1
-        return {
-            "noise_model": [
-                self.noise_class(sigma=s, rng=self.rng if i == 0 else None)
-                for i, s in enumerate(sigma)
-            ]
-        }
+        return {"noise_model": [self.noise_class(sigma=s, rng=self.rng) for s in sigma]}
 
     def _transform(
         self, y: Tensor, noise_model: Iterable[NoiseModel] = [], **kwargs
