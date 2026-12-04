@@ -17,6 +17,7 @@ New Features
 - Add :class:`deepinv.sampling.DDRMDataFidelity` and :class:`deepinv.sampling.DiffPIRDataFidelity` noisy data-fidelity terms, accept the DiffPIR noise parameter :math:`\zeta` as a float ``variance`` in :class:`deepinv.sampling.AncestralSolver`, and refactor :class:`deepinv.sampling.DDRM` and :class:`deepinv.sampling.DiffPIR` on top of :class:`deepinv.sampling.PosteriorDiffusion` and the SDE solvers, with a new example ``demo_diffusion_samplers.py`` that replaces the DPS, DiffPIR and DDRM examples (:gh:`1479` by `Minh Hai Nguyen`_)
 - Add the ``sigma_t`` argument to :class:`deepinv.sampling.VariancePreservingDiffusion` and :class:`deepinv.sampling.VarianceExplodingDiffusion` for a custom noise level, and accept an SDE instance as the ``schedule`` of :class:`deepinv.sampling.DPS`, :class:`deepinv.sampling.DiffPIR` and :class:`deepinv.sampling.DDRM` (:gh:`1479` by `Minh Hai Nguyen`_)
 - Add :class:`deepinv.models.BM4D` for volumetric image denoising (:gh:`1203` by `Kaibo Tang`_)
+- Add the proximal denoiser :class:`deepinv.models.ProxDRUNet` with pretrained weights (:gh:`1523` by `Samuel Hurault`_)
 - Add the `norm` parameter to :class:`deepinv.models.DnCNN` for optional batch or instance normalization (:gh:`1346` by `Alex Chudasama`_).
 
 Changed
@@ -28,10 +29,13 @@ Changed
 - Deprecate the ``model`` argument of :class:`deepinv.sampling.DiffPIR`, replaced by ``denoiser``, and passing ``seed`` as the third positional argument of the ``forward`` of :class:`deepinv.sampling.DDRM` and :class:`deepinv.sampling.DiffPIR`, use ``seed=`` instead (:gh:`1479` by `Samuel Hurault`_)
 - Test-time padding of :class:`deepinv.models.Restormer` and :class:`deepinv.models.PromptIR` now use reflection, :func:`deepinv.models.utils.test_pad` now accepts a ``padding_mode`` argument (:gh:`1481` by `Vicky De Ridder`_)
 - Update Python version to 3.11 (:gh:`1187` by `Andrew Wang`_)
+- :class:`deepinv.models.GSDRUNet` is now a class (subclass of :class:`deepinv.models.Denoiser`) instead of a function, and its DRUNet network is stored as ``denoiser`` instead of ``student_grad.model``. Checkpoints saved with the former key names can still be loaded (:gh:`1523` by `Samuel Hurault`_)
+- Deprecate the ``detach`` argument of :class:`deepinv.models.GSPnP`, which is now ignored: as for other models, the computational graph of :class:`deepinv.models.GSDRUNet` is now kept when gradients are enabled (e.g. for training), and not under :class:`torch.no_grad` (:gh:`1523` by `Samuel Hurault`_)
 
 Fixed
 ^^^^^
 - Fixed computation of XY / YZ / XZ size ratios in :func:`deepinv.utils.plot_ortho3D` (:gh:`1492` by `Florian Sarron`_)
+- :class:`deepinv.models.GSPnP` (and :class:`deepinv.models.GSDRUNet`) no longer casts its input to float32, so that it runs in float64, and no longer sets ``requires_grad`` on the input tensor of the user (:gh:`1523` by `Samuel Hurault`_)
 - Fix the posterior mean and variance of :class:`deepinv.sampling.DiffusionSampler`, :class:`deepinv.sampling.ULA` and :class:`deepinv.sampling.SKRock`, which counted the initial state of the chain (e.g. :math:`A^{\top} y`) as a sample, also when a burn-in period is set (:gh:`1479` by `Minh Hai Nguyen`_)
 - Fix :class:`deepinv.sampling.HeunSolver` on a step that ends at :math:`t = 0`, which returned NaN with :class:`deepinv.sampling.VariancePreservingDiffusion`: as in EDM, the correction is skipped on this step (:gh:`1479` by `Minh Hai Nguyen`_)
 - Fix the ``seed`` argument of :class:`deepinv.sampling.PosteriorDiffusion` (and :class:`deepinv.sampling.DPS`), which was ignored when the solver has no random number generator: the global random state of PyTorch is now seeded instead (:gh:`1479` by `Samuel Hurault`_)
