@@ -3,7 +3,7 @@ deepinv.optim_v2
 
 .. warning:: **Under active development:** this module is experimental and its API and behavior may change as the refactor progresses.
 
-.. warning:: **Limited feature support:** only basic proximal gradient descent is available; this module does not yet support all features or algorithms in :doc:`deepinv.optim`.
+.. warning:: **Limited feature support:** only proximal gradient descent and ADMM are available; this module does not yet support all features or algorithms in :doc:`deepinv.optim`.
 
 Algorithms
 ----------
@@ -14,6 +14,7 @@ Algorithms
    :nosignatures:
 
    deepinv.optim_v2.PGD
+   deepinv.optim_v2.ADMM
 
 
 Backtracking
