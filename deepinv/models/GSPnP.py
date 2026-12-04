@@ -5,6 +5,7 @@ from torch import Tensor
 from .utils import get_weights_url, load_state_dict_from_url
 from .base import Denoiser
 from deepinv.models.drunet import DRUNet
+from deepinv.utils.decorators import _deprecated_argument
 
 
 class GSPnP(Denoiser):
@@ -15,16 +16,32 @@ class GSPnP(Denoiser):
 
     :param torch.nn.Module denoiser: Denoiser model.
     :param float alpha: Relaxation parameter
-    :param bool detach: If `True`, the denoiser output will be detached from the computation graph.
-        Setting this to `False` allows one to compute the gradient of the denoiser output with respect to the input, it is necessary in training.
-        Default is `True`.
+    :param bool detach: deprecated and ignored. The computational graph is kept when gradients are enabled.
+
+    .. note::
+
+        As for other models, the computational graph is kept when gradients are enabled (e.g. for training), which requires
+        second-order derivatives of the denoiser since the output involves its Jacobian. Use :class:`torch.no_grad` for inference.
     """
 
-    def __init__(self, denoiser, alpha: float = 1.0, detach: bool = True):
+    @_deprecated_argument(
+        "detach",
+        message="The computational graph is kept when gradients are enabled, as for other models: "
+        "use torch.no_grad() for inference.",
+    )
+    def __init__(self, denoiser, alpha: float = 1.0):
         super().__init__()
         self.denoiser = denoiser
         self.alpha = alpha
-        self.detach = detach
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # rename the keys of weights saved with the former layout ``student_grad.model.*``,
+        # so that they can be loaded with any call to ``load_state_dict``
+        old_prefix = prefix + "student_grad.model."
+        for key in [k for k in state_dict if k.startswith(old_prefix)]:
+            new_key = prefix + "denoiser." + key[len(old_prefix) :]
+            state_dict[new_key] = state_dict.pop(key)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def potential(
         self, x: Tensor, sigma: float | torch.Tensor, *args, **kwargs
@@ -45,18 +62,14 @@ class GSPnP(Denoiser):
         :param torch.Tensor x: Input image
         :param float sigma: Denoiser level :math:`\sigma` (std)
         """
+        # keep the graph only if gradients are enabled, as for any other model
+        keep_graph = torch.is_grad_enabled()
         with torch.enable_grad():
-            if self.detach or not x.requires_grad:
+            if not (keep_graph and x.requires_grad):
                 # new leaf tensor, so that the input of the caller is not modified
                 x = x.detach().requires_grad_()
             N = self.denoiser(x, sigma)
-            JN = torch.autograd.grad(
-                N, x, grad_outputs=x - N, create_graph=not self.detach
-            )[0]
-        if self.detach:
-            x = x.detach()
-            N = N.detach()
-            JN = JN.detach()
+            JN = torch.autograd.grad(N, x, x - N, create_graph=keep_graph)[0]
 
         Dg = x - N - JN
         return self.alpha * Dg
@@ -96,18 +109,12 @@ class GSDRUNet(GSPnP):
     :param str act_mode: activation mode, "R" for ReLU, "L" for LeakyReLU, "E" for ELU (default) and "s" for Softplus.
     :param str pretrained: use a pretrained network. If ``pretrained=None``, the weights will be initialized at random
         using Pytorch's default initialization. If ``pretrained='download'``, the weights will be downloaded from an
-        online repository (only available for the default architecture with 3 or 1 input/output channels and ELU activations).
+        online repository (only available for the default architecture with 3 or 1 input/output channels and ELU activations,
+        or with 3 input/output channels and Softplus activations, which loads the weights of :class:`deepinv.models.ProxDRUNet`).
         Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
         See :ref:`pretrained-weights <pretrained-weights>` for more details.
     :param str device: gpu or cpu.
-    :param bool detach: If `True`, the denoiser output will be detached from the computation graph.
-        Setting this to `False` allows one to compute the gradient of the denoiser output with respect to the input, it is necessary in training.
-        Default is `True`.
     """
-
-    # pretrained weights files, by number of channels, and activation used to train them
-    _weights_files = {3: "GSDRUNet_torch.ckpt", 1: "GSDRUNet_grayscale_torch.ckpt"}
-    _weights_act_mode = "E"
 
     def __init__(
         self,
@@ -119,18 +126,7 @@ class GSDRUNet(GSPnP):
         act_mode: str = "E",
         pretrained: str | None = None,
         device=torch.device("cpu"),
-        detach: bool = True,
     ):
-        if pretrained == "download" and (
-            in_channels not in self._weights_files
-            or out_channels != in_channels
-            or act_mode != self._weights_act_mode
-        ):
-            raise ValueError(
-                f"The pretrained weights of {type(self).__name__} are only available for "
-                f"in_channels in {sorted(self._weights_files)} and act_mode='{self._weights_act_mode}'."
-            )
-
         denoiser = DRUNet(
             in_channels=in_channels,
             out_channels=out_channels,
@@ -140,11 +136,21 @@ class GSDRUNet(GSPnP):
             pretrained=None,
             device=device,
         )
-        super().__init__(denoiser, alpha=alpha, detach=detach)
+        super().__init__(denoiser, alpha=alpha)
 
         if pretrained:
             if pretrained == "download":
-                file_name = self._weights_files[in_channels]
+                if act_mode == "E" and in_channels == out_channels == 3:
+                    file_name = "GSDRUNet_torch.ckpt"
+                elif act_mode == "E" and in_channels == out_channels == 1:
+                    file_name = "GSDRUNet_grayscale_torch.ckpt"
+                elif act_mode == "s" and in_channels == out_channels == 3:
+                    file_name = "ProxDRUNet_torch.pth"
+                else:
+                    raise ValueError(
+                        "Pretrained weights are only available for in_channels=out_channels=3 or 1 with act_mode='E' "
+                        "(GSDRUNet), and for in_channels=out_channels=3 with act_mode='s' (ProxDRUNet)."
+                    )
                 url = get_weights_url(model_name="gradientstep", file_name=file_name)
                 ckpt = load_state_dict_from_url(
                     url,
@@ -157,11 +163,6 @@ class GSDRUNet(GSPnP):
             if "state_dict" in ckpt:
                 ckpt = ckpt["state_dict"]
 
-            # weights saved with the former key layout ``student_grad.model.*``
-            ckpt = {
-                k.replace("student_grad.model.", "denoiser."): v
-                for k, v in ckpt.items()
-            }
             self.load_state_dict(ckpt, strict=True)
             self.eval()
 
@@ -196,13 +197,7 @@ class ProxDRUNet(GSDRUNet):
         Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
         See :ref:`pretrained-weights <pretrained-weights>` for more details.
     :param str device: gpu or cpu.
-    :param bool detach: If `True`, the denoiser output will be detached from the computation graph.
-        Setting this to `False` allows one to compute the gradient of the denoiser output with respect to the input, it is necessary in training.
-        Default is `True`.
     """
-
-    _weights_files = {3: "ProxDRUNet_torch.pth"}
-    _weights_act_mode = "s"
 
     def __init__(
         self,
@@ -214,7 +209,6 @@ class ProxDRUNet(GSDRUNet):
         act_mode: str = "s",
         pretrained: str | None = None,
         device=torch.device("cpu"),
-        detach: bool = True,
     ):
         super().__init__(
             alpha=alpha,
@@ -225,5 +219,4 @@ class ProxDRUNet(GSDRUNet):
             act_mode=act_mode,
             pretrained=pretrained,
             device=device,
-            detach=detach,
         )

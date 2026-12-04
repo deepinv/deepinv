@@ -28,6 +28,7 @@ Changed
 - Test-time padding of :class:`deepinv.models.Restormer` and :class:`deepinv.models.PromptIR` now use reflection, :func:`deepinv.models.utils.test_pad` now accepts a ``padding_mode`` argument (:gh:`1481` by `Vicky De Ridder`_)
 - Update Python version to 3.11 (:gh:`1187` by `Andrew Wang`_)
 - :class:`deepinv.models.GSDRUNet` is now a class (subclass of :class:`deepinv.models.Denoiser`) instead of a function, and its DRUNet network is stored as ``denoiser`` instead of ``student_grad.model``. Checkpoints saved with the former key names can still be loaded (:gh:`XXXX` by `Samuel Hurault`_)
+- Deprecate the ``detach`` argument of :class:`deepinv.models.GSPnP`, which is now ignored: as for other models, the computational graph of :class:`deepinv.models.GSDRUNet` is now kept when gradients are enabled (e.g. for training), and not under :class:`torch.no_grad` (:gh:`XXXX` by `Samuel Hurault`_)
 
 Fixed
 ^^^^^
