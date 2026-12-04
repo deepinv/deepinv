@@ -93,8 +93,6 @@ class GSDRUNet(GSPnP):
 
         D_\sigma(x) = x - \nabla g_\sigma(x).
 
-    See :class:`deepinv.models.ProxDRUNet` for the proximal version of this denoiser from :footcite:t:`hurault2022proximal`.
-
     :param float alpha: Relaxation parameter
     :param int in_channels: Number of input channels
     :param int out_channels: Number of output channels
