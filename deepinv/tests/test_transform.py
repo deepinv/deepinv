@@ -49,28 +49,28 @@ def choose_transform(transform_name, device, rng):
         transform_name = transform_name[7:]
         if "*" in transform_name:
             names = transform_name.split("*")
-            return choose_transform(
-                names[0], device=device, rng=rng
-            ) * choose_transform(names[1], device=device, rng=rng)
+            transform1 = choose_transform(names[0], device=device, rng=rng)
+            transform2 = choose_transform(names[1], device=device, rng=rng)
+            return transform1 * transform2
 
     if "+" in transform_name:
         names = transform_name.split("+")
-        return choose_transform(names[0], device=device, rng=rng) + choose_transform(
-            names[1], device=device, rng=rng
-        )
+        transform1 = choose_transform(names[0], device=device, rng=rng)
+        transform2 = choose_transform(names[1], device=device, rng=rng)
+        return transform1 + transform2
 
     if "|" in transform_name:
         names = transform_name.split("|")
-        return choose_transform(names[0], device=device, rng=rng) | choose_transform(
-            names[1], device=device, rng=rng
-        )
+        transform1 = choose_transform(names[0], device=device, rng=rng)
+        transform2 = choose_transform(names[1], device=device, rng=rng)
+        return transform1 | transform2
 
     if "VARIANT" not in transform_name:
         if "*" in transform_name:
             names = transform_name.split("*")
-            return choose_transform(
-                names[0], device=device, rng=rng
-            ) * choose_transform(names[1], device=device, rng=rng)
+            transform1 = choose_transform(names[0], device=device, rng=rng)
+            transform2 = choose_transform(names[1], device=device, rng=rng)
+            return transform1 * transform2
 
     if transform_name == "diffeomorphism":
         pytest.importorskip(
