@@ -4,6 +4,7 @@ from torch import Tensor
 
 from .utils import get_weights_url, load_state_dict_from_url
 from .base import Denoiser
+from deepinv.models.drunet import DRUNet
 
 
 class GSPnP(Denoiser):
@@ -120,8 +121,6 @@ class GSDRUNet(GSPnP):
         device=torch.device("cpu"),
         detach: bool = True,
     ):
-        from deepinv.models.drunet import DRUNet
-
         if pretrained == "download" and (
             in_channels not in self._weights_files
             or out_channels != in_channels
