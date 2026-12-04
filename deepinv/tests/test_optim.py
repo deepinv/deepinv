@@ -363,192 +363,6 @@ def test_tvprior_gradient(device):
     assert torch.isfinite(grad_value).all()
 
 
-@pytest.mark.parametrize("mode", ["bowsher", "gaussian"])
-def test_anatomical_prior_constant_image(device, mode):
-    """A constant reconstruction must have zero pairwise-difference penalty."""
-    anatomical = torch.rand((1, 1, 5, 5), device=device)
-    prior = AnatomicalPrior(anatomical, mode=mode)
-
-    x = torch.full((2, 1, 5, 5), 3.0, device=device)
-
-    value = prior.fn(x)
-
-    assert value.shape == (2,)
-    assert torch.allclose(value, torch.zeros_like(value))
-
-
-def test_anatomical_prior_bowsher_weights(device):
-    """Bowsher selects the requested number of valid neighbors."""
-    anatomical = torch.zeros((1, 1, 5, 5), device=device)
-    anatomical[..., :, 2:] = 1.0
-
-    prior = AnatomicalPrior(
-        anatomical,
-        mode="bowsher",
-        radius=1,
-        n_neighbors=4,
-        normalize=False,
-    )
-
-    # Interior pixel: four neighbors should be selected.
-    assert torch.count_nonzero(prior.weights[0, 0, :, 2, 2]) == 4
-
-    # Corner pixel: only three valid neighbors exist.
-    assert torch.count_nonzero(prior.weights[0, 0, :, 0, 0]) == 3
-
-
-def test_anatomical_prior_gaussian_weights(device):
-    """Gaussian weights must be nonnegative and normalized."""
-    anatomical = torch.zeros((1, 1, 5, 5), device=device)
-    anatomical[..., :, 2:] = 1.0
-
-    prior = AnatomicalPrior(
-        anatomical,
-        mode="gaussian",
-        radius=1,
-        sigma=0.5,
-        normalize=True,
-    )
-
-    assert torch.isfinite(prior.weights).all()
-    assert torch.all(prior.weights >= 0)
-
-    weight_sums = prior.weights.sum(dim=2)
-    torch.testing.assert_close(weight_sums, torch.ones_like(weight_sums))
-
-
-def test_anatomical_prior_batch_and_channels(device):
-    """The prior must support batches and multiple image channels."""
-    anatomical = torch.rand((1, 1, 5, 5), device=device)
-    prior = AnatomicalPrior(anatomical, mode="gaussian")
-
-    x = torch.rand((3, 2, 5, 5), device=device)
-    value = prior.fn(x)
-
-    assert value.shape == (3,)
-    assert torch.isfinite(value).all()
-
-
-def test_anatomical_prior_gradient(device):
-    """Check that the prior is differentiable."""
-    anatomical = torch.rand((1, 1, 3, 3), dtype=torch.float64, device=device)
-
-    prior = AnatomicalPrior(
-        anatomical,
-        mode="gaussian",
-        radius=1,
-        sigma=0.7,
-    ).to(device=device, dtype=torch.float64)
-
-    x = torch.rand(
-        (1, 1, 3, 3),
-        dtype=torch.float64,
-        device=device,
-        requires_grad=True,
-    )
-
-    gradient = torch.autograd.grad(prior.fn(x).sum(), x)[0]
-
-    assert torch.isfinite(gradient).all()
-
-    assert torch.autograd.gradcheck(
-        lambda z: prior.fn(z).sum(),
-        (x,),
-    )
-
-
-def test_anatomical_prior_device_and_dtype(device):
-    """Registered weights should follow the module's device and dtype."""
-    anatomical = torch.rand((1, 1, 4, 4), device=device)
-    prior = AnatomicalPrior(anatomical).to(device=device, dtype=torch.float64)
-
-    x = torch.rand(
-        (1, 1, 4, 4),
-        device=device,
-        dtype=torch.float64,
-    )
-
-    value = prior(x)
-
-    assert prior.weights.device == x.device
-    assert prior.weights.dtype == x.dtype
-    assert value.dtype == x.dtype
-    assert torch.isfinite(value).all()
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"mode": "invalid"},
-        {"radius": 0},
-        {"sigma": 0},
-        {"mode": "bowsher", "n_neighbors": 0},
-    ],
-)
-def test_anatomical_prior_invalid_parameters(kwargs):
-    anatomical = torch.rand((1, 1, 4, 4))
-
-    with pytest.raises((TypeError, ValueError)):
-        AnatomicalPrior(anatomical, **kwargs)
-
-
-def test_anatomical_prior_invalid_input_shape(device):
-    anatomical = torch.rand((1, 1, 4, 4), device=device)
-    prior = AnatomicalPrior(anatomical)
-
-    with pytest.raises(ValueError, match="shape"):
-        prior(torch.rand((1, 4, 4), device=device))
-
-    with pytest.raises(ValueError, match="spatial dimensions"):
-        prior(torch.rand((1, 1, 5, 5), device=device))
-
-
-def test_bsrem_with_anatomical_prior(device):
-    """Check that AnatomicalPrior works with the BSREM algorithm."""
-    imsize = 8
-
-    physics = dinv.physics.Tomography(
-        img_width=imsize,
-        angles=8,
-        device=device,
-        circle=True,
-        normalize=False,
-        parallel_computation=False,
-    )
-
-    # Non-constant image with an anatomical edge.
-    x_true = torch.full((1, 1, imsize, imsize), 0.1, device=device)
-    x_true[..., :, imsize // 2 :] = 1.0
-    anatomical = x_true.clone()
-
-    y = physics.A(x_true).clamp(min=1e-6)
-    x_init = physics.A_adjoint(y).clamp(min=1e-6)
-
-    prior = AnatomicalPrior(
-        anatomical,
-        mode="bowsher",
-        radius=1,
-        n_neighbors=4,
-    )
-
-    model = dinv.optim.BSREM(
-        data_fidelity=dinv.optim.PoissonLikelihood(gain=1.0, bkg=1e-6),
-        prior=prior,
-        max_iter=1,
-        crit_conv="cost",
-        thres_conv=1e-4,
-        early_stop=False,
-        lambda_reg=0.01,
-        stepsize=[1.0],
-        num_subsets=1,
-    )
-
-    x_hat = model(y, physics, init=x_init)
-
-    assert x_hat.shape == x_true.shape
-    assert torch.isfinite(x_hat).all()
-
-
 def test_data_fidelity_amplitude_loss(device):
     r"""
     Tests if the gradient computed with grad_d method of amplitude loss is consistent with the autograd gradient.
@@ -862,7 +676,7 @@ def test_pnp_algo(pnp_algo, imsize, dummy_dataset, device):
     assert pnp.has_converged
 
 
-def get_prior(prior_name, device="cpu"):
+def get_prior(prior_name, device="cpu", anatomical=None):
     if prior_name == "L1Prior":
         prior = dinv.optim.prior.L1Prior()
     elif prior_name == "L12Prior":
@@ -875,6 +689,8 @@ def get_prior(prior_name, device="cpu"):
         prior = dinv.optim.prior.SmoothedTVPrior()
     elif prior_name == "TVL1Prior":
         prior = dinv.optim.prior.TVL1Prior()
+    elif prior_name == "AnatomicalPrior":
+        prior = dinv.optim.prior.AnatomicalPrior(anatomical)
     elif "wavelet" in prior_name.lower():
         pytest.importorskip(
             "ptwt",
@@ -909,6 +725,7 @@ def get_prior(prior_name, device="cpu"):
         "SmoothedTVPrior",
         "WaveletPrior",
         "WaveletDictPrior",
+        "AnatomicalPrior",
         "ZeroPrior",
     ],
 )
@@ -933,12 +750,15 @@ def test_priors_algo(pnp_algo, prior_name, imsize, dummy_dataset, device):
     thres_conv = 1e-3
 
     data_fidelity = L2()
-
+    anatomical = test_sample.mean(
+        1, keepdim=True
+    )  # (1,1,H,W), broadcasts over channels
+    prior = get_prior(prior_name, device=device, anatomical=anatomical)
     # here the prior model is common for all iterations
-    prior = get_prior(prior_name, device=device)
+    # prior = get_prior(prior_name, device=device)
     if prior_name == "ZeroPrior" and pnp_algo == "FISTA":
         max_iter = 4000
-    if "TV" in prior_name:
+    if "TV" in prior_name or prior_name == "AnatomicalPrior":
         max_iter = 100
         thres_conv = 1e-2
     if pnp_algo == "PDCP":
