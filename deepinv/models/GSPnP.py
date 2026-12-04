@@ -1,19 +1,9 @@
 from __future__ import annotations
 import torch
-import torch.nn as nn
 from torch import Tensor
 
 from .utils import get_weights_url, load_state_dict_from_url
 from .base import Denoiser
-
-
-class StudentGrad(nn.Module):
-    def __init__(self, denoiser):
-        super().__init__()
-        self.model = denoiser
-
-    def forward(self, x, sigma):
-        return self.model(x, sigma)
 
 
 class GSPnP(Denoiser):
@@ -31,14 +21,14 @@ class GSPnP(Denoiser):
 
     def __init__(self, denoiser, alpha: float = 1.0, detach: bool = True):
         super().__init__()
-        self.student_grad = StudentGrad(denoiser)
+        self.denoiser = denoiser
         self.alpha = alpha
         self.detach = detach
 
     def potential(
         self, x: Tensor, sigma: float | torch.Tensor, *args, **kwargs
     ) -> Tensor:
-        N = self.student_grad(x, sigma)
+        N = self.denoiser(x, sigma)
         return (
             0.5
             * self.alpha
@@ -58,7 +48,7 @@ class GSPnP(Denoiser):
             if self.detach or not x.requires_grad:
                 # new leaf tensor, so that the input of the caller is not modified
                 x = x.detach().requires_grad_()
-            N = self.student_grad(x, sigma)
+            N = self.denoiser(x, sigma)
             JN = torch.autograd.grad(
                 N, x, grad_outputs=x - N, create_graph=not self.detach
             )[0]
@@ -82,74 +72,102 @@ class GSPnP(Denoiser):
         return x_hat
 
 
-def GSDRUNet(
-    alpha=1.0,
-    in_channels=3,
-    out_channels=3,
-    nb=2,
-    nc=(64, 128, 256, 512),
-    act_mode="E",
-    pretrained=None,
-    device=torch.device("cpu"),
-):
-    """
+class GSDRUNet(GSPnP):
+    r"""
     Gradient Step Denoiser with DRUNet architecture.
 
     Based on the GSPnP method from :footcite:t:`hurault2021gradient`.
+
+    The denoiser is a gradient step on a learned potential :math:`g_\sigma(x) = \frac{\alpha}{2} \|x - N_\sigma(x)\|^2`,
+    where :math:`N_\sigma` is a DRUNet, i.e.
+
+    .. math::
+
+        D_\sigma(x) = x - \nabla g_\sigma(x).
+
+    See :class:`deepinv.models.ProxDRUNet` for the proximal version of this denoiser from :footcite:t:`hurault2022proximal`.
 
     :param float alpha: Relaxation parameter
     :param int in_channels: Number of input channels
     :param int out_channels: Number of output channels
     :param int nb: Number of blocks in the DRUNet
     :param Sequence[int,int,int,int] nc: number of channels per convolutional layer in the DRUNet. The network has a fixed number of 4 scales with ``nb`` blocks per scale (default: ``[64,128,256,512]``).
-    :param str act_mode: activation mode, "R" for ReLU, "L" for LeakyReLU, "E" for ELU and "s" for Softplus.
-    :param str downsample_mode: Downsampling mode, "avgpool" for average pooling, "maxpool" for max pooling, and
-        "strideconv" for convolution with stride 2.
-    :param str upsample_mode: Upsampling mode, "convtranspose" for convolution transpose, "pixelshuffle" for pixel
-        shuffling, and "upconv" for nearest neighbour upsampling with additional convolution.
-    :param bool download: use a pretrained network. If ``pretrained=None``, the weights will be initialized at random
+    :param str act_mode: activation mode, "R" for ReLU, "L" for LeakyReLU, "E" for ELU (default) and "s" for Softplus.
+    :param str pretrained: use a pretrained network. If ``pretrained=None``, the weights will be initialized at random
         using Pytorch's default initialization. If ``pretrained='download'``, the weights will be downloaded from an
-        online repository (only available for the default architecture with 3 or 1 input/output channels).
+        online repository (only available for the default architecture with 3 or 1 input/output channels and ELU activations).
         Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
         See :ref:`pretrained-weights <pretrained-weights>` for more details.
     :param str device: gpu or cpu.
+    :param bool detach: If `True`, the denoiser output will be detached from the computation graph.
+        Setting this to `False` allows one to compute the gradient of the denoiser output with respect to the input, it is necessary in training.
+        Default is `True`.
     """
-    from deepinv.models.drunet import DRUNet
 
-    denoiser = DRUNet(
-        in_channels=in_channels,
-        out_channels=out_channels,
-        nb=nb,
-        nc=nc,
-        act_mode=act_mode,
-        pretrained=None,
-        device=device,
-    )
-    GSmodel = GSPnP(denoiser, alpha=alpha)
-    if pretrained:
-        if pretrained == "download":
-            if in_channels == 3:
-                file_name = "GSDRUNet_torch.ckpt"
-            elif in_channels == 1:
-                file_name = "GSDRUNet_grayscale_torch.ckpt"
-            url = get_weights_url(model_name="gradientstep", file_name=file_name)
-            ckpt = load_state_dict_from_url(
-                url,
-                map_location=lambda storage, loc: storage,
-                file_name=file_name,
+    # pretrained weights files, by number of channels, and activation used to train them
+    _weights_files = {3: "GSDRUNet_torch.ckpt", 1: "GSDRUNet_grayscale_torch.ckpt"}
+    _weights_act_mode = "E"
+
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        in_channels: int = 3,
+        out_channels: int = 3,
+        nb: int = 2,
+        nc=(64, 128, 256, 512),
+        act_mode: str = "E",
+        pretrained: str | None = None,
+        device=torch.device("cpu"),
+        detach: bool = True,
+    ):
+        from deepinv.models.drunet import DRUNet
+
+        if pretrained == "download" and (
+            in_channels not in self._weights_files
+            or out_channels != in_channels
+            or act_mode != self._weights_act_mode
+        ):
+            raise ValueError(
+                f"The pretrained weights of {type(self).__name__} are only available for "
+                f"in_channels=out_channels in {sorted(self._weights_files)} and act_mode='{self._weights_act_mode}'."
             )
-        else:
-            ckpt = torch.load(pretrained, map_location=lambda storage, loc: storage)
 
-        if "state_dict" in ckpt:
-            ckpt = ckpt["state_dict"]
+        denoiser = DRUNet(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            nb=nb,
+            nc=nc,
+            act_mode=act_mode,
+            pretrained=None,
+            device=device,
+        )
+        super().__init__(denoiser, alpha=alpha, detach=detach)
 
-        GSmodel.load_state_dict(ckpt, strict=True)
-        GSmodel.eval()
-    return GSmodel
+        if pretrained:
+            if pretrained == "download":
+                file_name = self._weights_files[in_channels]
+                url = get_weights_url(model_name="gradientstep", file_name=file_name)
+                ckpt = load_state_dict_from_url(
+                    url,
+                    map_location=lambda storage, loc: storage,
+                    file_name=file_name,
+                )
+            else:
+                ckpt = torch.load(pretrained, map_location=lambda storage, loc: storage)
+
+            if "state_dict" in ckpt:
+                ckpt = ckpt["state_dict"]
+
+            # weights saved with the former key layout ``student_grad.model.*``
+            ckpt = {
+                k.replace("student_grad.model.", "denoiser."): v
+                for k, v in ckpt.items()
+            }
+            self.load_state_dict(ckpt, strict=True)
+            self.eval()
 
 
-class ProxDRUNet(GSPnP):
+class ProxDRUNet(GSDRUNet):
     r"""
     Proximal Denoiser with DRUNet architecture.
 
@@ -178,11 +196,14 @@ class ProxDRUNet(GSPnP):
         online repository (only available for the default architecture with 3 input/output channels and Softplus activations).
         Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
         See :ref:`pretrained-weights <pretrained-weights>` for more details.
+    :param str device: gpu or cpu.
     :param bool detach: If `True`, the denoiser output will be detached from the computation graph.
         Setting this to `False` allows one to compute the gradient of the denoiser output with respect to the input, it is necessary in training.
         Default is `True`.
-    :param str device: gpu or cpu.
     """
+
+    _weights_files = {3: "ProxDRUNet_torch.pth"}
+    _weights_act_mode = "s"
 
     def __init__(
         self,
@@ -193,43 +214,17 @@ class ProxDRUNet(GSPnP):
         nc=(64, 128, 256, 512),
         act_mode: str = "s",
         pretrained: str | None = None,
-        detach: bool = True,
         device=torch.device("cpu"),
+        detach: bool = True,
     ):
-        from deepinv.models.drunet import DRUNet
-
-        if pretrained == "download" and (
-            in_channels != 3 or out_channels != 3 or act_mode != "s"
-        ):
-            raise ValueError(
-                "The Prox-DRUNet pretrained weights are only available for color images "
-                "(in_channels=out_channels=3) and Softplus activations (act_mode='s')."
-            )
-
-        denoiser = DRUNet(
+        super().__init__(
+            alpha=alpha,
             in_channels=in_channels,
             out_channels=out_channels,
             nb=nb,
             nc=nc,
             act_mode=act_mode,
-            pretrained=None,
+            pretrained=pretrained,
             device=device,
+            detach=detach,
         )
-        super().__init__(denoiser, alpha=alpha, detach=detach)
-        if pretrained:
-            if pretrained == "download":
-                file_name = "ProxDRUNet_torch.pth"
-                url = get_weights_url(model_name="gradientstep", file_name=file_name)
-                ckpt = load_state_dict_from_url(
-                    url,
-                    map_location=lambda storage, loc: storage,
-                    file_name=file_name,
-                )
-            else:
-                ckpt = torch.load(pretrained, map_location=lambda storage, loc: storage)
-
-            if "state_dict" in ckpt:
-                ckpt = ckpt["state_dict"]
-
-            self.load_state_dict(ckpt, strict=True)
-            self.eval()
