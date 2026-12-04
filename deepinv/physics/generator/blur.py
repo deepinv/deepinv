@@ -86,7 +86,7 @@ class GaussianBlurGenerator(PSFGenerator):
         isotropic: bool = True,
         angle_min: float | tuple[float, ...] = 0.0,
         angle_max: float | tuple[float, ...] = 360.0,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str = "cpu",
         dtype: type = torch.float32,
     ):
@@ -489,7 +489,7 @@ class DiffractionBlurGenerator(PSFGenerator):
         index_convention: str = "noll",
         device: str | torch.device = "cpu",
         dtype: torch.dtype = torch.float32,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(
             psf_size=psf_size,
@@ -1282,7 +1282,7 @@ class DiffractionBlurGenerator3D(PSFGenerator):
         random_rotate: bool = False,
         stepz_pixel: float = 1.0,
         index_convention: str = "noll",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str = "cpu",
         dtype: type = torch.float32,
         **kwargs,
@@ -1543,7 +1543,7 @@ class ConfocalBlurGenerator3D(PSFGenerator):
         index_convention: str = "noll",
         device: str = "cpu",
         dtype: type = torch.float32,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         if len(psf_size) != 3:
@@ -1744,7 +1744,7 @@ class TiledBlurGenerator(TiledMixin2d, PSFGenerator):
         psf_generator: PSFGenerator,
         patch_size: int | tuple[int, int],
         stride: int | tuple[int, int] = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str | torch.device = "cpu",
         **kwargs,
     ):

@@ -89,7 +89,7 @@ class CompressedSensing(LinearPhysics):
         channelwise: bool = False,
         dtype: torch.dtype = torch.float,
         device: torch.device | str = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         super().__init__(device=device, **kwargs)

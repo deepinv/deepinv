@@ -134,7 +134,7 @@ class StructuredRandom(LinearPhysics):
         transform_func_inv=dst1,
         diagonals=None,
         device="cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         super().__init__(device=device, **kwargs)

@@ -38,7 +38,7 @@ class SinglePhotonLidar(Physics):
         sigma: float = 1.0,
         bins: int = 50,
         device: torch.device | str = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__()
 

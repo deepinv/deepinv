@@ -38,7 +38,7 @@ class DownsamplingGenerator(PhysicsGenerator):
         filters: str | list[str] = ("gaussian", "bilinear", "bicubic"),
         factors: int | list[int] = (2, 4),
         psf_size: tuple[int, int] = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str = "cpu",
         dtype: type = torch.float32,
     ) -> None:

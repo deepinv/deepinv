@@ -8,7 +8,7 @@ def random_choice(
     size: tuple[int] = None,
     replace: bool = True,
     p: torch.Tensor = None,
-    rng: torch.Generator = None,
+    rng: torch.Generator | None = None,
 ):
     r"""
     PyTorch equivalent of :func:`numpy.random.choice`
@@ -82,7 +82,7 @@ def random_uniform(
     *size: tuple[int, ...],
     low: float = 0.0,
     high: float = 1.0,
-    generator: torch.Generator = None,
+    generator: torch.Generator | None = None,
     device: torch.device = None,
     dtype: torch.dtype = None,
     **kwargs,

@@ -30,7 +30,7 @@ class SigmaGenerator(PhysicsGenerator):
         self,
         sigma_min=0.01,
         sigma_max=0.5,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str = "cpu",
         dtype: torch.dtype = torch.float32,
     ):
@@ -87,7 +87,7 @@ class GainGenerator(PhysicsGenerator):
         self,
         gain_min=0.1,
         gain_max=0.4,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str = "cpu",
         dtype: torch.dtype = torch.float32,
     ):

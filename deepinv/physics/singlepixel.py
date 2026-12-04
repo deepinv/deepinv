@@ -347,7 +347,7 @@ class SinglePixelCamera(DecomposablePhysics):
         ordering: str = "sequency",
         device: torch.device | str = "cpu",
         dtype: torch.dtype = torch.float32,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         super().__init__(device=device, **kwargs)

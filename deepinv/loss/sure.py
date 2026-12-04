@@ -14,7 +14,7 @@ def hutch_div(
     physics: Physics,
     f: torch.nn.Module,
     mc_iter: int = 1,
-    rng: torch.Generator = None,
+    rng: torch.Generator | None = None,
 ) -> torch.Tensor:
     r"""
     Hutch divergence for A(f(x)).
@@ -74,7 +74,7 @@ def mc_div(
     physics: Physics,
     tau: float,
     precond: Callable = lambda x: x,
-    rng: torch.Generator = None,
+    rng: torch.Generator | None = None,
 ) -> torch.Tensor:
     r"""
     Monte-Carlo estimation for the divergence of A(f(x)).
@@ -181,7 +181,7 @@ class SureGaussianLoss(Loss):
         unsure=False,
         step_size=1e-4,
         momentum=0.9,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super(SureGaussianLoss, self).__init__()
         self._name = "SureGaussian"
@@ -276,7 +276,9 @@ class SurePoissonLoss(Loss):
     :param torch.Generator rng: Optional random number generator. Default is None.
     """
 
-    def __init__(self, gain: float, tau: float = 1e-3, rng: torch.Generator = None):
+    def __init__(
+        self, gain: float, tau: float = 1e-3, rng: torch.Generator | None = None
+    ):
         super(SurePoissonLoss, self).__init__()
         self._name = "SurePoisson"
         self.gain = gain
@@ -384,7 +386,7 @@ class SurePGLoss(Loss):
         unsure: bool = False,
         step_size: tuple[float, float] = (1e-4, 1e-4),
         momentum: tuple[float, float] = (0.9, 0.9),
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super(SurePGLoss, self).__init__()
         self._name = "SurePG"

@@ -67,7 +67,7 @@ class CompressiveSpectralImaging(LinearPhysics):
         mode: str = "ss",
         shear_dir: str = "h",
         device: torch.device | str = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         super().__init__(device=device, **kwargs)

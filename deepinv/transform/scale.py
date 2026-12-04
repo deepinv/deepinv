@@ -11,7 +11,7 @@ def sample_from(
     shape=(1,),
     dtype=torch.float32,
     device="cpu",
-    generator: torch.Generator = None,
+    generator: torch.Generator | None = None,
 ):
     """Sample a random tensor from a list of values"""
     values = torch.tensor(values, device=device, dtype=dtype)

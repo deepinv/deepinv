@@ -30,7 +30,7 @@ class BaseMaskGenerator(PhysicsGenerator, ABC):
         img_size: tuple,
         acceleration: int = 4,
         center_fraction: float | None = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device="cpu",
         *args,
         **kwargs,

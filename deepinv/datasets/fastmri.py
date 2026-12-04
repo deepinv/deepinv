@@ -286,7 +286,7 @@ class FastMRISliceDataset(ImageDataset, MRIMixin):
     """
 
     @staticmethod
-    def torch_shuffle(x: list, generator: torch.Generator = None) -> list:
+    def torch_shuffle(x: list, generator: torch.Generator | None = None) -> list:
         """Shuffle list reproducibly using torch generator.
 
         :param list x: list to be shuffled

@@ -251,7 +251,7 @@ class EulerSolver(BaseSDESolver):
         t_start: float | None = None,
         t_end: float | None = None,
         num_steps: int | None = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(timesteps, t_start, t_end, num_steps, rng=rng)
 
@@ -306,7 +306,7 @@ class HeunSolver(BaseSDESolver):
         t_start: float | None = None,
         t_end: float | None = None,
         num_steps: int | None = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(timesteps, t_start, t_end, num_steps, rng=rng)
 
@@ -407,7 +407,7 @@ class AncestralSolver(BaseSDESolver):
         num_steps: int | None = None,
         eta: float | None = None,
         variance: str = "small",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(timesteps, t_start, t_end, num_steps, rng=rng)
         if variance.lower() not in ("small", "large"):
@@ -491,7 +491,7 @@ class DDPMSolver(AncestralSolver):
         t_end: float | None = None,
         num_steps: int | None = None,
         variance: str = "small",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(
             timesteps, t_start, t_end, num_steps, eta=1.0, variance=variance, rng=rng
@@ -534,7 +534,7 @@ class DDIMSolver(AncestralSolver):
         num_steps: int | None = None,
         eta: float = 0.0,
         variance: str = "small",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(
             timesteps, t_start, t_end, num_steps, eta=eta, variance=variance, rng=rng

@@ -25,7 +25,7 @@ class TrajectoryGenerator(PhysicsGenerator):
         self,
         param_key: str,
         T: int,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         device: str | torch.device = "cpu",
         dtype: torch.dtype = torch.float32,
     ):

@@ -131,7 +131,7 @@ class PhysicsGenerator(nn.Module):
         :returns: A new generator that generates a larger dictionary with parameters of the two generators.
         """
 
-        def step(batch_size: int, rng: torch.Generator, **kwargs):
+        def step(batch_size: int, rng: torch.Generator | None, **kwargs):
             # `rng` is the PhysicsGenerator's rng, that is always defined at initialization.
             # It can also be seeded with the seed argument of the PhysicsGenerator.step method.
             seed_self = _get_seed(rng)
@@ -224,7 +224,7 @@ class GeneratorMixture(PhysicsGenerator):
         probs: list[float],
         use_batch_sampling: bool = True,
         device: str | torch.device = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         verbose: bool = False,
     ) -> None:
         super().__init__(device=device, rng=rng)

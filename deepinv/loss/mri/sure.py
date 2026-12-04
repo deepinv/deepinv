@@ -61,7 +61,7 @@ class ENSURELoss(SureGaussianLoss):
         sigma: float,
         physics_generator: PhysicsGenerator,
         tau: float = None,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(
             sigma=sigma, tau=tau if tau is not None else sigma * 0.1, rng=rng

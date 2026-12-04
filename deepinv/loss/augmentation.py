@@ -53,7 +53,7 @@ class AugmentConsistencyLoss(Loss):
         T_e: Transform = None,
         metric: Metric | nn.Module | None = None,
         no_grad: bool = True,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         *args,
         **kwargs,
     ):

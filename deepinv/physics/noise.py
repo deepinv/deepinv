@@ -20,7 +20,9 @@ class NoiseModel(nn.Module):
         If provided, it should be on the same device as the input.
     """
 
-    def __init__(self, noise_model: Callable = None, rng: torch.Generator = None):
+    def __init__(
+        self, noise_model: Callable = None, rng: torch.Generator | None = None
+    ):
         super().__init__()
         if noise_model is None:
             noise_model = lambda x: x
@@ -390,7 +392,7 @@ class UniformGaussianNoise(NoiseModel):
         self,
         sigma_min: float | torch.Tensor = 0.0,
         sigma_max: float | torch.Tensor = 0.5,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         device = _infer_device([sigma_min, sigma_max, rng])
         super().__init__(rng=rng)
@@ -689,7 +691,9 @@ class UniformNoise(NoiseModel):
 
     """
 
-    def __init__(self, a: float | torch.Tensor = 0.1, rng: torch.Generator = None):
+    def __init__(
+        self, a: float | torch.Tensor = 0.1, rng: torch.Generator | None = None
+    ):
         device = _infer_device([a, rng])
         super().__init__(rng=rng)
 
@@ -752,7 +756,7 @@ class LogPoissonNoise(NoiseModel):
         self,
         N0: float | torch.Tensor = 1024.0,
         mu: float | torch.Tensor = 1 / 50.0,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         device = _infer_device([N0, mu, rng])
         super().__init__(rng=rng)
@@ -819,7 +823,7 @@ class SaltPepperNoise(NoiseModel):
         self,
         p: float | torch.Tensor = 0.025,
         s: float | torch.Tensor = 0.025,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         device = _infer_device([p, s, rng])
         super().__init__(rng=rng)
@@ -905,7 +909,7 @@ class RicianNoise(NoiseModel):
     def __init__(
         self,
         sigma: float | torch.Tensor = 0.1,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         device = _infer_device([sigma, rng])
         super().__init__(rng=rng)

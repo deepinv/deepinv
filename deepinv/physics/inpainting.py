@@ -94,7 +94,7 @@ class Inpainting(DecomposablePhysics):
         mask: torch.Tensor | float = None,
         pixelwise: bool = True,
         device: torch.device | str = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         **kwargs,
     ):
         super().__init__(device=device, **kwargs)

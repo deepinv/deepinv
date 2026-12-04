@@ -72,7 +72,7 @@ class BernoulliSplittingMaskGenerator(PhysicsGenerator):
         max_split_ratio: float = 1.0,
         device: str | torch.device = torch.device("cpu"),
         dtype: torch.dtype = torch.float32,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         *args,
         **kwargs,
     ):
@@ -377,7 +377,7 @@ class GaussianSplittingMaskGenerator(BernoulliSplittingMaskGenerator):
         std_scale: float = 4.0,
         center_block: tuple[int] | int = (8, 8),
         device: torch.device = torch.device("cpu"),
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         *args,
         **kwargs,
     ):
@@ -529,7 +529,7 @@ class Phase2PhaseSplittingMaskGenerator(BernoulliSplittingMaskGenerator):
         self,
         img_size: tuple[int],
         device: torch.device = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(
             img_size=img_size,
@@ -590,7 +590,7 @@ class Artifact2ArtifactSplittingMaskGenerator(Phase2PhaseSplittingMaskGenerator)
         img_size: tuple[int],
         split_size: int | tuple[int] = 2,
         device: torch.device = "cpu",
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
     ):
         super().__init__(img_size, device, rng=rng)
         self.split_size = split_size

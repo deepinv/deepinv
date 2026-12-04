@@ -113,7 +113,7 @@ class BaseSDE(nn.Module):
     def sample_init(
         self,
         shape: list | tuple | torch.Size,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         t: Tensor | float = None,
     ) -> torch.Tensor:
         r"""
@@ -507,7 +507,7 @@ class EDMDiffusionSDE(DiffusionSDE):
     def sample_init(
         self,
         shape: list | tuple | torch.Size,
-        rng: torch.Generator = None,
+        rng: torch.Generator | None = None,
         t: Tensor | float = None,
     ) -> torch.Tensor:
         r"""
