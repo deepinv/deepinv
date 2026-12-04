@@ -382,7 +382,9 @@ class Transform(torch.nn.Module):
             def __init__(self, t1: Transform, t2: Transform):
                 n_trans = t1.n_trans * t2.n_trans
                 super().__init__(
-                    n_trans=n_trans, flatten_video_input=t1.flatten_video_input
+                    n_trans=n_trans,
+                    flatten_video_input=t1.flatten_video_input,
+                    rng=(t1.rng or t2.rng),
                 )
                 self.t1 = t1
                 self.t2 = t2
@@ -440,7 +442,9 @@ class Transform(torch.nn.Module):
 
         class StackTransform(Transform):
             def __init__(self, t1: Transform, t2: Transform):
-                super().__init__(flatten_video_input=t1.flatten_video_input)
+                super().__init__(
+                    flatten_video_input=t1.flatten_video_input, rng=(t1.rng or t2.rng)
+                )
                 self.t1 = t1
                 self.t2 = t2
 
@@ -476,7 +480,9 @@ class Transform(torch.nn.Module):
 
         class EitherTransform(Transform):
             def __init__(self, t1: Transform, t2: Transform):
-                super().__init__(flatten_video_input=t1.flatten_video_input)
+                super().__init__(
+                    flatten_video_input=t1.flatten_video_input, rng=(t1.rng or t2.rng)
+                )
                 self.t1 = t1
                 self.t2 = t2
                 self.recent_choice = None
@@ -486,7 +492,7 @@ class Transform(torch.nn.Module):
 
             def choose(self):
                 self.recent_choice = choice = torch.randint(
-                    2, (1,), generator=self.rng
+                    2, (1,), generator=self.rng, device=(self.rng and self.rng.device)
                 ).item()
                 return choice
 

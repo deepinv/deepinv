@@ -102,6 +102,7 @@ def choose_transform(transform_name, device, rng):
             "padding": "zeros",
             "interpolation": "bicubic",
             "device": device,
+            "n_trans": 10,
             "rng": rng,
         }
 
@@ -116,7 +117,7 @@ def choose_transform(transform_name, device, rng):
     elif transform_name == "rotate3":
         return dinv.transform.Rotate(n_trans=3, rng=rng)
     elif transform_name == "reflect":
-        return dinv.transform.Reflect(dim=[-2, -1], rng=rng)
+        return dinv.transform.Reflect(dim=[-2, -1], n_trans=10, rng=rng)
     elif transform_name == "scale":
         # Limit to 0.75 only to avoid severe edge/interp effects
         return dinv.transform.Scale(factors=[0.75], rng=rng)
@@ -126,7 +127,7 @@ def choose_transform(transform_name, device, rng):
         # Limit to avoid severe edge/interp effects. All the subgroups will zero their appropriate params.
         return dinv.transform.projective.Homography(**proj_kwargs)
     elif transform_name == "homography2":
-        return dinv.transform.projective.Homography(n_trans=2, **proj_kwargs)
+        return dinv.transform.projective.Homography(**proj_kwargs)
     elif transform_name == "euclidean":
         return dinv.transform.projective.Euclidean(**proj_kwargs)
     elif transform_name == "similarity":
@@ -136,7 +137,7 @@ def choose_transform(transform_name, device, rng):
     elif transform_name == "pantiltrotate":
         return dinv.transform.projective.PanTiltRotate(**proj_kwargs)
     elif transform_name == "diffeomorphism":
-        return dinv.transform.CPABDiffeomorphism(device=device)  # doesn't support rng
+        return dinv.transform.CPABDiffeomorphism(device=device, rng=rng)
     elif transform_name == "randomnoise":
         return dinv.transform.RandomNoise(device=device, rng=rng)
     elif transform_name == "randomphaseerror":
@@ -205,6 +206,23 @@ def test_transforms(transform_name, image, add_time_dim: bool, device, rng):
     else:
         assert image.shape[1:] == image_t.shape[1:]
         assert image.shape[0] * transform.n_trans == image_t.shape[0]
+
+    # reproducibility test
+    t1 = choose_transform(transform_name, device=device, rng=None)(image)
+    t2 = choose_transform(transform_name, device=device, rng=None)(image)
+    assert torch.any(t1 != t2)
+
+    rng = torch.Generator(device).manual_seed(2341)
+    t1 = choose_transform(transform_name, device=device, rng=rng)(image)
+    rng = torch.Generator(device).manual_seed(2341)
+    t2 = choose_transform(transform_name, device=device, rng=rng)(image)
+    assert torch.all(t1 == t2)
+
+    torch.manual_seed(2341)
+    t1 = choose_transform(transform_name, device=device, rng=None)(image)
+    torch.manual_seed(2341)
+    t2 = choose_transform(transform_name, device=device, rng=None)(image)
+    assert torch.all(t1 == t2)
 
 
 @pytest.mark.parametrize("transform_name", TRANSFORMS)
