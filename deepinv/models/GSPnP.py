@@ -16,8 +16,6 @@ class GSPnP(Denoiser):
 
     :param torch.nn.Module denoiser: Denoiser model.
     :param float alpha: Relaxation parameter
-    :param bool detach: deprecated and ignored. The computational graph is kept when gradients are enabled.
-
     .. note::
 
         As for other models, the computational graph is kept when gradients are enabled (e.g. for training), which requires
