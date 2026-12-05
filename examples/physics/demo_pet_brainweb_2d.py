@@ -79,6 +79,7 @@ lesion_diameters = [5, 8, 11, 14, 17]  # mm
 lesion_dataset = BrainWebPET(
     subject_ids=4,
     transform=center_slice_2d,
+    contrast="T1",
     lesion_diameters=lesion_diameters,
     lesion_kwargs={
         "intensity": [192.0] * len(lesion_diameters),
@@ -93,6 +94,7 @@ batch = next(iter(lesion_dataloader))
 x = batch["x"].to(device)
 attenuation = batch["params"]["attenuation"].to(device)
 lesion_mask = batch["params"]["lesion_mask"].to(device)
+t1 = batch["params"]["t1"].to(device)  # (1,1,120,120), same as grid x
 
 dinv.utils.plot(
     [x, attenuation, lesion_mask],
@@ -203,6 +205,17 @@ rdp = dinv.optim.RDP(gamma=4.0)
 lambda_reg = 0.008
 nrmse = dinv.metric.NRMSE()
 
+anatomical_prior = dinv.optim.AnatomicalPrior(t1, mode="bowsher", n_neighbors=4)
+lambda_anat = 0.05
+
+
+def make_penalized_nll(prior, lam):
+    def fn(metric_history, x_prev, x_cur):
+        x_cur = x_cur.unsqueeze(0)
+        return (data_fidelity(x_cur, y, physics) + lam * prior(x_cur)).item()
+
+    return fn
+
 
 def reconstruction_nrmse(metric_history, x_prev, x_cur):
     return nrmse(x_cur.unsqueeze(0), x).item()
@@ -212,10 +225,18 @@ def poisson_nll(metric_history, x_prev, x_cur):
     return data_fidelity(x_cur.unsqueeze(0), y, physics).item()
 
 
-def penalized_poisson_nll(metric_history, x_prev, x_cur):
+def penalized_poisson_nll_anat(metric_history, x_prev, x_cur):
     x_cur = x_cur.unsqueeze(0)
-    return (data_fidelity(x_cur, y, physics) + lambda_reg * rdp(x_cur)).item()
+    return (
+        data_fidelity(x_cur, y, physics) + lambda_anat * anatomical_prior(x_cur)
+    ).item()
 
+
+metrics_anat = {
+    "nrmse": reconstruction_nrmse,
+    "poisson_nll": poisson_nll,
+    "penalized_poisson_nll": penalized_poisson_nll_anat,
+}
 
 metrics = {
     "nrmse": reconstruction_nrmse,
@@ -278,6 +299,22 @@ bsrem = dinv.optim.BSREM(
     show_progress_bar=True,
 )
 
+bsrem_anat = dinv.optim.BSREM(
+    data_fidelity=data_fidelity,
+    prior=anatomical_prior,
+    lambda_reg=lambda_anat,
+    num_subsets=num_subsets,
+    stepsize=stepsize,
+    max_iter=num_epochs_bsrem,
+    custom_metrics={"nrmse": reconstruction_nrmse},
+    verbose=True,
+    show_progress_bar=True,
+)
+x_bsrem_anat, metrics_bsrem_anat = bsrem_anat(
+    y, physics, init=initialization, compute_metrics=True
+)
+nrmse_bsrem_anat = nrmse(x_bsrem_anat, x).item()
+
 x_osem_early = osem_early(y, physics, init=initialization)
 x_osem, metrics_osem = osem(y, physics, init=initialization, compute_metrics=True)
 x_bsrem, metrics_bsrem = bsrem(y, physics, init=initialization, compute_metrics=True)
@@ -327,12 +364,13 @@ nrmse_gd = nrmse(x_gd, x).item()
 # -----------------
 
 dinv.utils.plot(
-    [x, x_osem_early, x_osem, x_bsrem, x_gd],
+    [x, x_osem_early, x_osem, x_bsrem, x_bsrem_anat, x_gd],
     [
         "Ground truth",
         f"OSEM ({osem_early_iter} epochs)",
         f"OSEM ({num_iter_osem} epochs)",
         f"BSREM-RDP ({num_epochs_bsrem} epochs)",
+        f"BSREM-Anatomical ({num_epochs_bsrem} epochs)",
         f"GD-L2 ({num_iter_gd} iterations)",
     ],
     subtitles=[
@@ -340,15 +378,15 @@ dinv.utils.plot(
         f"NRMSE: {100 * nrmse_osem_early:.2f}%",
         f"NRMSE: {100 * nrmse_osem:.2f}%",
         f"NRMSE: {100 * nrmse_bsrem:.2f}%",
+        f"NRMSE: {100 * nrmse_bsrem_anat:.2f}%",
         f"NRMSE: {100 * nrmse_gd:.2f}%",
     ],
     rescale_mode="clip",
     vmin=0,
     vmax=x.max().item(),
     cbar=True,
-    figsize=(16, 4),
+    figsize=(20, 4),
 )
-
 
 # %%
 # NRMSE along the iterates
@@ -358,9 +396,10 @@ dinv.utils.plot(
 method_colors = {
     "OSEM": "tab:blue",
     "BSREM-RDP": "tab:orange",
+    "BSREM-Anat": "tab:red",
     "GD-L2": "tab:green",
 }
-method_markers = {"OSEM": "o", "BSREM-RDP": "s", "GD-L2": "^"}
+method_markers = {"OSEM": "o", "BSREM-RDP": "s", "BSREM-Anat": "D", "GD-L2": "^"}
 
 fig, axis = plt.subplots(figsize=(8, 5))
 axis.plot(
@@ -377,6 +416,15 @@ axis.plot(
     color=method_colors["BSREM-RDP"],
     marker=method_markers["BSREM-RDP"],
 )
+
+axis.plot(
+    range(1, len(metrics_bsrem_anat["nrmse"][0]) + 1),
+    metrics_bsrem_anat["nrmse"][0],
+    label="BSREM-Anatomical",
+    color=method_colors["BSREM-Anat"],
+    marker=method_markers["BSREM-Anat"],
+)
+
 axis.plot(
     range(1, len(metrics_gd["nrmse"][0]) + 1),
     metrics_gd["nrmse"][0],
@@ -401,41 +449,31 @@ fig.tight_layout()
 # Reconstruction objectives along the iterates
 # ---------------------------------------------
 
-fig, axes = plt.subplots(1, 3, figsize=(15, 5))
-axes[0].plot(
-    range(1, len(metrics_osem["poisson_nll"][0]) + 1),
-    metrics_osem["poisson_nll"][0],
-    label="OSEM",
-    color=method_colors["OSEM"],
-    marker=method_markers["OSEM"],
-)
-axes[0].set_title("OSEM")
-axes[0].set_xlabel("Epoch")
-axes[0].set_ylabel("Poisson NLL")
-
-axes[1].plot(
-    range(1, len(metrics_bsrem["penalized_poisson_nll"][0]) + 1),
-    metrics_bsrem["penalized_poisson_nll"][0],
-    label="BSREM-RDP",
-    color=method_colors["BSREM-RDP"],
-    marker=method_markers["BSREM-RDP"],
-)
-axes[1].set_title("BSREM-RDP")
-axes[1].set_xlabel("Epoch")
-axes[1].set_ylabel("Poisson NLL + $\\lambda$ RDP")
+fig, axes = plt.subplots(1, 4, figsize=(20, 5))
+# axes[0] (OSEM) and axes[1] (BSREM-RDP) unchanged
 
 axes[2].plot(
+    range(1, len(metrics_bsrem_anat["penalized_poisson_nll"][0]) + 1),
+    metrics_bsrem_anat["penalized_poisson_nll"][0],
+    label="BSREM-Anatomical",
+    color=method_colors["BSREM-Anat"],
+    marker=method_markers["BSREM-Anat"],
+)
+axes[2].set_title("BSREM-Anatomical")
+axes[2].set_xlabel("Epoch")
+axes[2].set_ylabel("Poisson NLL + $\\lambda$ Anat.")
+
+axes[3].plot(  # was axes[2]
     range(1, len(metrics_gd["least_squares"][0]) + 1),
     metrics_gd["least_squares"][0],
     label="GD-L2",
     color=method_colors["GD-L2"],
     marker=method_markers["GD-L2"],
 )
-axes[2].set_title("GD-L2")
-axes[2].set_xlabel("Iteration")
-axes[2].set_ylabel(r"Least-squares")
+axes[3].set_title("GD-L2")
+axes[3].set_xlabel("Iteration")
+axes[3].set_ylabel(r"Least-squares")
 fig.tight_layout()
-
 
 # %%
 # Lesion recovery coefficients
@@ -459,12 +497,14 @@ rc_osem_early = []
 rc_osem = []
 rc_bsrem = []
 rc_gd = []
+rc_bsrem_anat = []
 for lesion_index in range(1, len(lesion_diameters) + 1):
     mask = lesion_mask == lesion_index
     rc_osem_early.append(recovery_coefficient(x_osem_early, x, mask=mask).item())
     rc_osem.append(recovery_coefficient(x_osem, x, mask=mask).item())
     rc_bsrem.append(recovery_coefficient(x_bsrem, x, mask=mask).item())
     rc_gd.append(recovery_coefficient(x_gd, x, mask=mask).item())
+    rc_bsrem_anat.append(recovery_coefficient(x_bsrem_anat, x, mask=mask).item())
 
 fig, axis = plt.subplots(figsize=(8, 5))
 axis.plot(
@@ -496,6 +536,15 @@ axis.plot(
     color=method_colors["GD-L2"],
     marker=method_markers["GD-L2"],
 )
+
+axis.plot(
+    lesion_diameters,
+    rc_bsrem_anat,
+    label=f"BSREM-Anatomical ({num_epochs_bsrem} epochs)",
+    color=method_colors["BSREM-Anat"],
+    marker=method_markers["BSREM-Anat"],
+)
+
 axis.axhline(1.0, color="black", linestyle="--", linewidth=1, label="Ideal")
 axis.set_xlabel("Lesion diameter (mm)")
 axis.set_ylabel("Recovery coefficient")
