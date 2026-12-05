@@ -12,7 +12,7 @@ from deepinv.optim.data_fidelity import (
     ZeroFidelity,
     ItohFidelity,
 )
-from deepinv.optim.prior import Prior, PnP, RED, AnatomicalPrior
+from deepinv.optim.prior import Prior, PnP, RED
 from deepinv.optim.optim_iterators import GDIteration
 from deepinv.tests.test_physics import find_operator
 from deepinv.optim.linear import least_squares, least_squares_implicit_backward
