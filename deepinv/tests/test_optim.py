@@ -676,7 +676,7 @@ def test_pnp_algo(pnp_algo, imsize, dummy_dataset, device):
     assert pnp.has_converged
 
 
-def get_prior(prior_name, device="cpu"):
+def get_prior(prior_name, device="cpu", anatomical=None):
     if prior_name == "L1Prior":
         prior = dinv.optim.prior.L1Prior()
     elif prior_name == "L12Prior":
@@ -689,6 +689,8 @@ def get_prior(prior_name, device="cpu"):
         prior = dinv.optim.prior.SmoothedTVPrior()
     elif prior_name == "TVL1Prior":
         prior = dinv.optim.prior.TVL1Prior()
+    elif prior_name == "AnatomicalPrior":
+        prior = dinv.optim.prior.AnatomicalPrior(anatomical)
     elif "wavelet" in prior_name.lower():
         pytest.importorskip(
             "ptwt",
@@ -723,6 +725,7 @@ def get_prior(prior_name, device="cpu"):
         "SmoothedTVPrior",
         "WaveletPrior",
         "WaveletDictPrior",
+        "AnatomicalPrior",
         "ZeroPrior",
     ],
 )
@@ -747,12 +750,15 @@ def test_priors_algo(pnp_algo, prior_name, imsize, dummy_dataset, device):
     thres_conv = 1e-3
 
     data_fidelity = L2()
-
+    anatomical = test_sample.mean(
+        1, keepdim=True
+    )  # (1,1,H,W), broadcasts over channels
+    prior = get_prior(prior_name, device=device, anatomical=anatomical)
     # here the prior model is common for all iterations
-    prior = get_prior(prior_name, device=device)
+    # prior = get_prior(prior_name, device=device)
     if prior_name == "ZeroPrior" and pnp_algo == "FISTA":
         max_iter = 4000
-    if "TV" in prior_name:
+    if "TV" in prior_name or prior_name == "AnatomicalPrior":
         max_iter = 100
         thres_conv = 1e-2
     if pnp_algo == "PDCP":

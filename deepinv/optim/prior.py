@@ -682,6 +682,220 @@ class RDP(Prior):
         return gradient
 
 
+class AnatomicalPrior(Prior):
+    r"""
+    Anatomically weighted smoothness prior.
+
+    .. math::
+
+        \reg{x} = \frac{1}{2} \sum_j \sum_{k \in \mathcal{N}_j} w_{jk}\, \phi(x_j - x_k),
+
+    where the weights :math:`w_{jk}` are computed once from a fixed, co-registered anatomical
+    image :math:`a` (e.g. an MRI), so that smoothing is applied within tissues and not across
+    their boundaries. Two weighting modes are available:
+
+    - ``"bowsher"``: :math:`w_{jk}=1` for the ``n_neighbors`` neighbors of :math:`j` whose
+      anatomical values are closest to :math:`a_j`, and 0 otherwise.
+    - ``"gaussian"``: :math:`w_{jk}=\exp(-(a_j-a_k)^2 / 2\sigma^2)`.
+
+    The neighborhood is the :math:`(2r+1)\times(2r+1)` window around each pixel (center excluded,
+    truncated at the borders).
+
+    .. note::
+
+        Only 2D images of shape ``(B, C, H, W)`` are supported. The anatomical image is shared
+        across the batch and channels.
+
+    .. note::
+
+        The default stepsize of the inner solver of :meth:`prox` relies on a Lipschitz bound that is
+        only valid for the default quadratic ``phi``. For a custom ``phi``, pass ``stepsize_inter``.
+
+    :param torch.Tensor anatomical: anatomical image of shape ``(H, W)``, ``(1, H, W)`` or ``(1, 1, H, W)``.
+    :param str mode: ``"bowsher"`` or ``"gaussian"``.
+    :param int radius: neighborhood radius :math:`r`.
+    :param int n_neighbors: number of neighbors kept in Bowsher mode.
+    :param float sigma: bandwidth of the Gaussian weights.
+    :param bool normalize: if ``True``, the weights of each pixel sum to one.
+    :param Callable phi: pointwise potential applied to differences. Default: ``torch.square``.
+    """
+
+    def __init__(
+        self,
+        anatomical,
+        mode="bowsher",
+        radius=1,
+        n_neighbors=4,
+        sigma=1.0,
+        normalize=True,
+        phi=torch.square,
+    ):
+        super().__init__()
+
+        if mode not in ("bowsher", "gaussian"):
+            raise ValueError("mode must be 'bowsher' or 'gaussian'.")
+
+        if not isinstance(radius, int) or radius < 1:
+            raise ValueError("radius must be a positive integer.")
+
+        if not callable(phi):
+            raise TypeError("phi must be callable.")
+
+        if sigma <= 0:
+            raise ValueError("sigma must be positive.")
+
+        if mode == "bowsher" and (not isinstance(n_neighbors, int) or n_neighbors < 1):
+            raise ValueError("n_neighbors must be a positive integer.")
+
+        anatomical = torch.as_tensor(anatomical).detach()
+
+        if anatomical.ndim == 2:
+            anatomical = anatomical.unsqueeze(0).unsqueeze(0)
+        elif anatomical.ndim == 3:
+            anatomical = anatomical.unsqueeze(0)
+
+        if anatomical.ndim != 4 or anatomical.shape[:2] != (1, 1):
+            raise ValueError(
+                "anatomical must have shape (H, W), (1, H, W), or (1, 1, H, W)."
+            )
+
+        if not anatomical.is_floating_point():
+            anatomical = anatomical.to(torch.get_default_dtype())
+
+        _, _, height, width = anatomical.shape
+
+        if height < 2 or width < 2:
+            raise ValueError("Anatomical image must be at least 2x2.")
+
+        self.mode = mode
+        self.radius = radius
+        self.kernel_size = 2 * radius + 1
+        self.sigma = sigma
+        self.normalize = normalize
+        self.phi = phi
+        self.spatial_shape = (height, width)
+
+        # Extract anatomical neighborhoods.
+        anatomical_patches = F.unfold(
+            anatomical,
+            kernel_size=self.kernel_size,
+            padding=radius,
+        )
+
+        # Identify valid neighbors at each pixel (in bounds, not the center).
+        valid = F.unfold(
+            torch.ones_like(anatomical),
+            kernel_size=self.kernel_size,
+            padding=radius,
+        )
+        center_idx = self.kernel_size**2 // 2
+        valid[:, center_idx, :] = 0
+
+        # Compare each neighbor with its center pixel.
+        center = anatomical.flatten(2)
+        differences = (anatomical_patches - center).abs()
+
+        if mode == "bowsher":
+            differences = differences.masked_fill(valid == 0, float("inf"))
+            indices = torch.topk(
+                differences,
+                k=min(n_neighbors, self.kernel_size**2 - 1),
+                dim=1,
+                largest=False,
+            ).indices
+            weights = torch.zeros_like(differences).scatter_(1, indices, 1.0)
+            weights = weights * valid
+        else:
+            weights = torch.exp(-0.5 * (differences / sigma).square())
+            weights = weights * valid
+
+        if normalize:
+            weights = weights / weights.sum(dim=1, keepdim=True).clamp_min(
+                torch.finfo(weights.dtype).eps
+            )
+
+        # Shape: (1, 1, K, H, W)
+        weights = weights.reshape(1, 1, self.kernel_size**2, height, width)
+
+        self.register_buffer("weights", weights)
+        self.explicit_prior = True
+
+    def fn(self, x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+        r"""
+        Computes the anatomical prior at :math:`x`.
+
+        :param torch.Tensor x: image of shape ``(B, C, H, W)`` with the same spatial size as the anatomical image.
+        :return: (:class:`torch.Tensor`) prior value for each element of the batch, shape ``(B,)``.
+        """
+        if x.ndim != 4:
+            raise ValueError("x must have shape (B, C, H, W).")
+
+        if x.shape[-2:] != self.spatial_shape:
+            raise ValueError(
+                "Input spatial dimensions must match the anatomical image."
+            )
+
+        batch_size, channels, height, width = x.shape
+
+        # Extract neighborhoods from the reconstruction.
+        patches = F.unfold(
+            x,
+            kernel_size=self.kernel_size,
+            padding=self.radius,
+        ).reshape(batch_size, channels, self.kernel_size**2, height, width)
+
+        differences = x.unsqueeze(2) - patches
+        weights = self.weights.to(dtype=x.dtype)
+
+        return 0.5 * (weights * self.phi(differences)).sum(dim=(1, 2, 3, 4))
+
+    def prox(
+        self,
+        x: torch.Tensor,
+        *args,
+        gamma: float = 1.0,
+        stepsize_inter: float = None,
+        max_iter_inter: int = 200,
+        tol_inter: float = 1e-3,
+        **kwargs,
+    ) -> torch.Tensor:
+        r"""
+        Approximates the proximal operator with the inner gradient-descent solver.
+
+        :param torch.Tensor x: variable at which the proximity operator is computed.
+        :param float gamma: stepsize of the proximity operator.
+        :param float stepsize_inter: stepsize of the inner gradient descent. By default, derived from a
+            Lipschitz bound of the gradient (valid for quadratic ``phi`` only).
+        :param int max_iter_inter: maximal number of inner iterations.
+        :param float tol_inter: inner convergence tolerance.
+        :return: (:class:`torch.Tensor`) proximity operator at :math:`x`.
+        """
+        if stepsize_inter is None:
+            k = self.kernel_size
+            h, wd = self.spatial_shape
+            w = self.weights[0, 0]  # (K, H, W)
+            row = w.sum(0)  # weights each pixel gives to its neighbors
+            col = F.fold(  # weights each pixel receives as a neighbor
+                w.reshape(1, k * k, h * wd),
+                (h, wd),
+                kernel_size=k,
+                padding=self.radius,
+            )[0, 0]
+            lipschitz = 2 * (row + col).max().item()  # Gershgorin bound on the Hessian
+            stepsize_inter = 1.0 / (1.0 + gamma * lipschitz)
+
+        return Prior.prox(
+            self,
+            x,
+            *args,
+            gamma=gamma,
+            stepsize_inter=stepsize_inter,
+            max_iter_inter=max_iter_inter,
+            tol_inter=tol_inter,
+            **kwargs,
+        )
+
+
 class TVL1Prior(TVPrior):
     r"""
     Total Variation (TV) prior with an L1 norm.
