@@ -229,6 +229,7 @@ def penalized_poisson_nll(metric_history, x_prev, x_cur):
     x_cur = x_cur.unsqueeze(0)
     return (data_fidelity(x_cur, y, physics) + lambda_reg * rdp(x_cur)).item()
 
+
 def penalized_poisson_nll_anat(metric_history, x_prev, x_cur):
     x_cur = x_cur.unsqueeze(0)
     return (
