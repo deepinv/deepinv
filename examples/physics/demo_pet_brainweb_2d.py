@@ -311,7 +311,7 @@ bsrem_anat = dinv.optim.BSREM(
     num_subsets=num_subsets,
     stepsize=stepsize,
     max_iter=num_epochs_bsrem,
-    custom_metrics={"nrmse": reconstruction_nrmse},
+    custom_metrics=metrics_anat,
     verbose=True,
     show_progress_bar=True,
 )
