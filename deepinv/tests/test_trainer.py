@@ -1379,3 +1379,4 @@ def test_get_samples_legacy_tuple_override(device, tmpdir, rng):
         out = trainer.get_samples([iter(dataloader)], g=0)
     assert set(out.keys()) == {"x", "y", "physics"}
     assert torch.all(out["x"] == out["y"])
+

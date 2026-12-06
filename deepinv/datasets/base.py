@@ -243,6 +243,8 @@ class ImageDataset(Dataset):
 
     * `{"x": x, "y": y, "params": {"filter": filter}}` i.e. a dataset that returns ground truth, measurements and dict of physics params.
 
+    Any other keys (e.g. `{"x": x, "y": y, "mask": mask}`) are treated as additional batch data: when used with :class:`deepinv.Trainer`, they are passed as keyword arguments to the losses and metrics (e.g. a ``"mask"`` key is forwarded as ``mask=...`` to metrics such as :class:`deepinv.loss.metric.PSNR` or :class:`deepinv.loss.metric.CNR`).
+
     This check is also available for datasets using the method :meth:`ImageDataset.check_dataset`.
 
     Datasets should ideally return :class:`torch.Tensor` or :class:`deepinv.utils.TensorList` so that they are batchable and can be used with `deepinv`.

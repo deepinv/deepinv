@@ -953,7 +953,14 @@ class Trainer:
             return x_net
 
     def compute_loss(
-        self, physics, x, y, train: bool = True, epoch: int = None, step: bool = False
+        self,
+        physics,
+        x,
+        y,
+        train: bool = True,
+        epoch: int = None,
+        step: bool = False,
+        **kwargs,
     ):
         r"""
         Compute the loss and perform the backward pass.
@@ -966,6 +973,7 @@ class Trainer:
         :param bool train: If ``True``, the model is trained, otherwise it is evaluated.
         :param int epoch: current epoch.
         :param bool step: Whether to perform an optimization step when computing the loss.
+        :param kwargs: additional batch data (e.g. ``mask``) returned by the dataloader, passed to each loss.
         :returns: (tuple) The network reconstruction x_net (for plotting and computing metrics) and
             the logs (for printing the training progress).
         """
@@ -991,6 +999,7 @@ class Trainer:
                             physics=physics,
                             model=self.model,
                             epoch=epoch,
+                            **kwargs,
                         )
                 else:
                     loss = l(
@@ -1000,6 +1009,7 @@ class Trainer:
                         physics=physics,
                         model=self.model,
                         epoch=epoch,
+                        **kwargs,
                     )
                 loss_total += loss.mean()
                 meters = (
@@ -1202,6 +1212,7 @@ class Trainer:
                 train=train,
                 epoch=epoch,
                 step=(not self.optimizer_step_multi_dataset),
+                **extra,
             )
             loss += loss_cur
 
