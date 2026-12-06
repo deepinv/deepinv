@@ -25,6 +25,41 @@ import inspect
 import time
 
 
+class BatchDict(dict):
+    r"""Dict returned by :meth:`Trainer.get_samples` and friends.
+
+    Behaves as a regular dict with keys ``"x"``, ``"y"``, ``"physics"`` and any additional batch data
+    (e.g. ``"mask"``). For backward compatibility, tuple unpacking ``x, y, physics = out`` and integer
+    indexing ``out[0]`` still return the legacy ``(x, y, physics)`` values, but emit a
+    ``DeprecationWarning``.
+
+    .. warning::
+
+        This class is temporary for the deprecation period and will be removed in a future version,
+        at which point a plain dict will be returned.
+    """
+
+    _legacy_keys = ("x", "y", "physics")
+
+    def _legacy_warn(self):
+        warnings.warn(
+            "Unpacking or indexing the output of `get_samples` as a tuple (x, y, physics) is deprecated. "
+            "Use dict access instead, e.g. `out['x']`, `out['y']`, `out['physics']`.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+
+    def __iter__(self):
+        self._legacy_warn()
+        return iter([self[k] for k in self._legacy_keys])
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            self._legacy_warn()
+            return [self[k] for k in self._legacy_keys][key]
+        return super().__getitem__(key)
+
+
 @dataclass
 class Trainer:
     r"""Trainer(model, physics, optimizer, train_dataloader, ...)
@@ -728,13 +763,13 @@ class Trainer:
         Get the samples for the online measurements.
 
         In this setting, a new sample is generated at each iteration by calling the physics operator.
-        This function returns a tuple `(x, y, physics)` for the model inference.
 
         Assumes the dataloader returns ground truth `x`, or tuples of (`x`, `params`), or a dict with `"x"` key and optional `"params"` key. Note that `params` are ignored if a physics generator is provided.
 
         :param list iterators: List of dataloader iterators.
         :param int g: Current dataloader index.
-        :returns: a tuple containing at least: the ground truth, the measurement, and the current physics operator.
+        :returns: a dict with keys ``"x"``, ``"y"``, ``"physics"`` and any additional batch data
+            (e.g. ``"mask"``) passed to the metrics.
         """
         data = next(iterators[g])
         data = batch_as_dict(data)
@@ -765,14 +800,16 @@ class Trainer:
         physics.update(**params)
         y = physics(x, **params)
 
-        return x, y, physics
+        out = BatchDict(self._extra_batch_data(data))
+        out["x"], out["y"], out["physics"] = x, y, physics
+        return out
 
     def get_samples_offline(self, iterators, g):
         r"""
         Get the samples for the offline measurements.
 
         In this setting, samples have been generated offline and are loaded from the dataloader.
-        This function returns a tuple `(x, y, physics)` for the model inference. You can override this function to add custom data.
+        You can override this function to add custom data.
 
         If the dataloader returns 3-tuples, this is assumed to be ``(x, y, params)`` where
         ``params`` is a dict of physics generator params. These params are then used to update
@@ -781,7 +818,8 @@ class Trainer:
 
         :param list iterators: List of dataloader iterators.
         :param int g: Current dataloader index.
-        :returns: a dictionary containing at least: the ground truth, the measurement, and the current physics operator.
+        :returns: a dict with keys ``"x"``, ``"y"``, ``"physics"`` and any additional batch data
+            (e.g. ``"mask"``) passed to the metrics.
         """
         data = next(iterators[g])
         data = batch_as_dict(data)
@@ -818,29 +856,64 @@ class Trainer:
             }
             physics.update(**params)
 
-        return x, y, physics
+        out = BatchDict(self._extra_batch_data(data))
+        out["x"], out["y"], out["physics"] = x, y, physics
+        return out
+
+    def _extra_batch_data(self, data: dict) -> dict:
+        r"""Extract additional batch data (e.g. ``mask``) to be passed to the metrics.
+
+        Any key of the dataloader batch dict other than ``"x"``, ``"y"`` and ``"params"`` is returned
+        here, with tensors moved to the trainer device.
+
+        :param dict data: batch in dict format (see :func:`deepinv.datasets.base.batch_as_dict`).
+        :returns: dict of additional batch data.
+        """
+        return {
+            k: (
+                v.to(self.device, non_blocking=self.non_blocking_transfers)
+                if isinstance(v, torch.Tensor)
+                else v
+            )
+            for k, v in data.items()
+            if k not in ("x", "y", "params")
+        }
 
     def get_samples(self, iterators, g):
         r"""
         Get the samples.
 
-        This function returns a dictionary containing necessary data for the model inference. It needs to contain
-        the measurement, the ground truth, and the current physics operator, but can also contain additional data.
+        This function returns a dict containing the data necessary for the model inference:
+        the measurement, the ground truth, and the current physics operator, plus any additional batch data.
 
         :param list iterators: List of dataloader iterators.
         :param int g: Current dataloader index.
-        :returns: the tuple returned by the get_samples_online or get_samples_offline function.
+        :returns: a dict with keys ``"x"``, ``"y"``, ``"physics"`` and any additional batch data
+            (e.g. ``"mask"``) passed to the metrics. For backward compatibility, tuple unpacking
+            ``x, y, physics = out`` is still supported but deprecated.
         """
         if self.online_measurements:  # the measurements y are created on-the-fly
-            x, y, physics = self.get_samples_online(iterators, g)
+            out = self.get_samples_online(iterators, g)
         else:  # the measurements y were pre-computed
-            x, y, physics = self.get_samples_offline(iterators, g)
+            out = self.get_samples_offline(iterators, g)
 
+        if isinstance(out, (tuple, list)):  # legacy override returning a tuple
+            warnings.warn(
+                "Returning a tuple (x, y, physics) from `get_samples_online`/`get_samples_offline` is deprecated. "
+                "Return a dict with keys 'x', 'y', 'physics' (and any extra data) instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            out = BatchDict({"x": out[0], "y": out[1], "physics": out[2]})
+        elif not isinstance(out, BatchDict):
+            out = BatchDict(out)
+
+        x = out.get("x")
         if x is not None:  # If x is None, we are in unsupervised case
             if torch.isinf(x).any() or torch.isnan(x).any():
                 warnings.warn("x contains NaN or inf values.")
 
-        return x, y, physics
+        return out
 
     def model_inference(self, y, physics, x=None, train=True, **kwargs):
         r"""
@@ -880,7 +953,14 @@ class Trainer:
             return x_net
 
     def compute_loss(
-        self, physics, x, y, train: bool = True, epoch: int = None, step: bool = False
+        self,
+        physics,
+        x,
+        y,
+        train: bool = True,
+        epoch: int = None,
+        step: bool = False,
+        **kwargs,
     ):
         r"""
         Compute the loss and perform the backward pass.
@@ -893,6 +973,7 @@ class Trainer:
         :param bool train: If ``True``, the model is trained, otherwise it is evaluated.
         :param int epoch: current epoch.
         :param bool step: Whether to perform an optimization step when computing the loss.
+        :param kwargs: additional batch data (e.g. ``mask``) returned by the dataloader, passed to each loss.
         :returns: (tuple) The network reconstruction x_net (for plotting and computing metrics) and
             the logs (for printing the training progress).
         """
@@ -918,6 +999,7 @@ class Trainer:
                             physics=physics,
                             model=self.model,
                             epoch=epoch,
+                            **kwargs,
                         )
                 else:
                     loss = l(
@@ -927,6 +1009,7 @@ class Trainer:
                         physics=physics,
                         model=self.model,
                         epoch=epoch,
+                        **kwargs,
                     )
                 loss_total += loss.mean()
                 meters = (
@@ -964,7 +1047,7 @@ class Trainer:
         return loss_total, x_net, logs
 
     def compute_metrics(
-        self, x, x_net, y, physics, logs, train=True, epoch: int = None
+        self, x, x_net, y, physics, logs, train=True, epoch: int = None, **kwargs
     ):
         r"""
         Compute the metrics.
@@ -978,6 +1061,7 @@ class Trainer:
         :param dict logs: Dictionary containing the logs for printing the training progress.
         :param bool train: If ``True``, the model is trained, otherwise it is evaluated.
         :param int epoch: current epoch.
+        :param kwargs: additional batch data (e.g. ``mask``) returned by the dataloader, passed to each metric.
         :returns: The reconstructed signal during eval (if `x_net=None`) and the logs with the metrics
         """
 
@@ -996,6 +1080,7 @@ class Trainer:
                     y=y,
                     physics=physics,
                     model=self.model,
+                    **kwargs,
                 )
 
                 current_log = (
@@ -1008,7 +1093,12 @@ class Trainer:
                     x_lin = self.no_learning_inference(y, physics)
                     no_learning_model = self._NoLearningModel(trainer=self)
                     metric = l(
-                        x=x, x_net=x_lin, y=y, physics=physics, model=no_learning_model
+                        x=x,
+                        x_net=x_lin,
+                        y=y,
+                        physics=physics,
+                        model=no_learning_model,
+                        **kwargs,
                     )
                     self.logs_metrics_no_learning[k].update(
                         metric.detach().cpu().numpy()
@@ -1105,10 +1195,14 @@ class Trainer:
             self.reset_metrics()
 
         for g in G_perm:  # for each dataloader
-            x, y, physics_cur = self.get_samples(
+            samples = self.get_samples(
                 self.current_train_iterators if train else self.current_eval_iterators,
                 g,
             )
+            x, y, physics_cur = samples["x"], samples["y"], samples["physics"]
+            extra = {
+                k: v for k, v in samples.items() if k not in ("x", "y", "physics")
+            }
 
             # Compute loss and perform backprop
             loss_cur, x_net, logs = self.compute_loss(
@@ -1118,6 +1212,7 @@ class Trainer:
                 train=train,
                 epoch=epoch,
                 step=(not self.optimizer_step_multi_dataset),
+                **extra,
             )
             loss += loss_cur
 
@@ -1127,7 +1222,7 @@ class Trainer:
                     x_net = x_net.detach()
 
                 x_net, logs = self.compute_metrics(
-                    x, x_net, y, physics_cur, logs, train=train, epoch=epoch
+                    x, x_net, y, physics_cur, logs, train=train, epoch=epoch, **extra
                 )
 
             # Update the progress bar

@@ -721,3 +721,78 @@ def test_gmsd():
     x[:, :, :4] = 2
     out = gmsd(x_net, x)
     assert torch.isclose(out, torch.tensor((0.33,)), atol=3e-4)
+
+
+def test_masked_distortion_metrics(rng, device):
+    r"""Test that MSE/MAE/PSNR with a mask only average over the masked voxels."""
+    B, C, H, W = 3, 2, 8, 8
+    x = torch.rand(B, C, H, W, generator=rng, device=device)
+    x_net = x + 0.1 * torch.randn(B, C, H, W, generator=rng, device=device)
+
+    # binary mask over the top half, with a single channel (broadcast over C)
+    mask = torch.zeros(B, 1, H, W, device=device)
+    mask[:, :, : H // 2] = 1.0
+
+    # masked MSE equals manual masked computation (mask broadcast over channels)
+    mask_full = mask.expand_as(x)
+    mse_manual = ((x_net - x) ** 2 * mask_full).sum(dim=(1, 2, 3)) / mask_full.sum(
+        dim=(1, 2, 3)
+    )
+    assert torch.allclose(metric.MSE()(x_net, x, mask=mask), mse_manual)
+
+    mae_manual = ((x_net - x).abs() * mask_full).sum(dim=(1, 2, 3)) / mask_full.sum(
+        dim=(1, 2, 3)
+    )
+    assert torch.allclose(metric.MAE()(x_net, x, mask=mask), mae_manual)
+
+    psnr_manual = -10.0 * torch.log10(mse_manual + 1e-8)
+    assert torch.allclose(metric.PSNR()(x_net, x, mask=mask), psnr_manual)
+
+    # a mask of all ones gives the unmasked metric
+    ones = torch.ones_like(x)
+    assert torch.allclose(metric.MSE()(x_net, x, mask=ones), metric.MSE()(x_net, x))
+    assert torch.allclose(metric.PSNR()(x_net, x, mask=ones), metric.PSNR()(x_net, x))
+
+    # masks with fewer dims (e.g. (1, H, W)) broadcast correctly
+    mask_small = torch.zeros(1, H, W, device=device)
+    mask_small[:, : H // 2] = 1.0
+    assert torch.allclose(
+        metric.PSNR()(x_net, x, mask=mask_small), metric.PSNR()(x_net, x, mask=mask)
+    )
+
+    # non-broadcastable mask raises a ValueError
+    with pytest.raises(ValueError, match="not broadcastable"):
+        metric.PSNR()(x_net, x, mask=torch.zeros(3, 3, device=device))
+
+    # center_crop is applied to the mask as well
+    x_c = torch.rand(B, C, 12, 12, generator=rng, device=device)
+    x_net_c = x_c + 0.1 * torch.randn(B, C, 12, 12, generator=rng, device=device)
+    mask_c = torch.ones(B, 1, 12, 12, device=device)
+    out = metric.PSNR(center_crop=8)(x_net_c, x_c, mask=mask_c)
+    assert out.shape == (B,)
+
+
+def test_wrapped_metric_kwargs_introspection(device):
+    r"""
+    A Metric wrapping a raw function without **kwargs should ignore extra keyword
+    arguments (e.g. mask, model, physics passed by the Trainer) instead of crashing.
+    """
+    def my_mse(a, b):  # no **kwargs
+        return (a - b).pow(2).mean(dim=tuple(range(1, a.ndim)))
+
+    m = metric.Metric(metric=my_mse)
+    x = torch.rand(2, 1, 8, 8, device=device)
+    x_net = x + 0.1
+    out = m(x_net, x, mask=torch.ones_like(x), model=None, physics=None, y=None)
+    assert torch.allclose(out, my_mse(x_net, x))
+
+    # a wrapped function that does accept **kwargs still receives everything
+    seen = {}
+
+    def my_mse_kwargs(a, b, **kwargs):
+        seen.update(kwargs)
+        return (a - b).pow(2).mean(dim=tuple(range(1, a.ndim)))
+
+    m2 = metric.Metric(metric=my_mse_kwargs)
+    m2(x_net, x, mask=torch.ones_like(x), model=None)
+    assert seen["mask"] is not None and seen["model"] is None
