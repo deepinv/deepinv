@@ -777,6 +777,7 @@ def test_wrapped_metric_kwargs_introspection(device):
     A Metric wrapping a raw function without **kwargs should ignore extra keyword
     arguments (e.g. mask, model, physics passed by the Trainer) instead of crashing.
     """
+
     def my_mse(a, b):  # no **kwargs
         return (a - b).pow(2).mean(dim=tuple(range(1, a.ndim)))
 

@@ -201,9 +201,7 @@ class Metric(Module):
         :return torch.Tensor: calculated unreduced metric of shape ``(B,)``.
         """
         if self._metric_kwarg_names is not None:
-            kwargs = {
-                k: v for k, v in kwargs.items() if k in self._metric_kwarg_names
-            }
+            kwargs = {k: v for k, v in kwargs.items() if k in self._metric_kwarg_names}
         return self._metric(x_net, x, *args, **kwargs)
 
     def invert_metric(self, m: Tensor):

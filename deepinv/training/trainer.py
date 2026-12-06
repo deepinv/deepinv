@@ -1200,9 +1200,7 @@ class Trainer:
                 g,
             )
             x, y, physics_cur = samples["x"], samples["y"], samples["physics"]
-            extra = {
-                k: v for k, v in samples.items() if k not in ("x", "y", "physics")
-            }
+            extra = {k: v for k, v in samples.items() if k not in ("x", "y", "physics")}
 
             # Compute loss and perform backprop
             loss_cur, x_net, logs = self.compute_loss(

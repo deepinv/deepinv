@@ -66,7 +66,9 @@ def signal_noise_ratio(x_hat: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return 20 * torch.log10(sqrt_snr)
 
 
-def cal_mse(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None) -> torch.Tensor:
+def cal_mse(
+    a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None
+) -> torch.Tensor:
     """Computes the mean squared error (MSE)"""
     dims = tuple(range(1, a.ndim))
     if mask is None:
@@ -76,7 +78,9 @@ def cal_mse(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None) -> torc
     return ((a - b).pow(2) * mask).sum(dim=dims) / denom
 
 
-def cal_mae(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None) -> torch.Tensor:
+def cal_mae(
+    a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None
+) -> torch.Tensor:
     """Computes the mean absolute error (MAE)"""
     dims = tuple(range(1, a.ndim))
     if mask is None:
