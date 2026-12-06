@@ -211,7 +211,9 @@ Join the community
 ------------------
 
 .. grid:: 1 1 3 3
-    :gutter: 3
+    :gutter: 2
+    :margin: 0
+    :class-container: landing-community
 
     .. grid-item-card:: Looking for help ?
 
@@ -229,19 +231,19 @@ Join the community
 
     .. grid-item-card:: Stay in the loop
 
-        Occasional updates on releases and new features.
+        Release and feature updates.
 
         .. raw:: html
 
            <link rel="stylesheet" href="_static/subscribe/subscribe.css">
            <div id="subscribe-container"><div class="substack-clone-box"><div class="substack-clone-row">
            <input id="emailInput" type="email" placeholder="Type your email…" class="substack-clone-input" oninput="validateEmail()"/>
-           <button id="subscribeBtn" class="substack-clone-button" disabled onclick="submitAndRedirect()">Subscribe</button>
+           <button id="subscribeBtn" class="substack-clone-button" disabled onclick="submitAndRedirect()">Subscribe to the newsletter</button>
            </div></div></div>
            <script src="_static/subscribe/subscribe.js"></script>
 
-Works using DeepInverse
------------------------
+Research works using DeepInverse
+--------------------------------
 
 .. The PyData Sphinx theme provides Bootstrap's carousel behavior.
    Slide content uses Sphinx Design grids.
