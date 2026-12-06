@@ -1,5 +1,4 @@
 from .metric import Metric
-from .masked import MaskedMetric
 from .distortion import (
     MSE,
     NMSE,

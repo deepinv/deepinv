@@ -121,8 +121,7 @@ Full reference metrics are used to measure the difference between the original `
 .. note::
 
     The distortion metrics :class:`deepinv.loss.metric.MSE`, :class:`deepinv.loss.metric.MAE` and :class:`deepinv.loss.metric.PSNR` accept an
-    optional ``mask`` keyword to average only over the masked voxels, e.g. ``PSNR()(x_net, x, mask=mask)``. Custom metrics computed over a
-    masked region can inherit from :class:`deepinv.loss.metric.MaskedMetric`, which receives its mask(s) at call time (e.g. ``mask``).
+    optional ``mask`` keyword to average only over the masked voxels, e.g. ``PSNR()(x_net, x, mask=mask)``.
     When using the :class:`deepinv.Trainer`, return the mask as an extra key of the dataset dict
     (e.g. ``{"x": x, "y": y, "mask": mask}``) and it is passed to the losses and metrics automatically.
 .. _no-reference-metrics:

@@ -250,8 +250,8 @@ class Metric(Module):
         # Apply center crop before normalization
         x_net = self._apply_center_crop(x_net)
         x = self._apply_center_crop(x)
-        # Crop any mask keyword arguments (e.g. mask, roi_mask, bg_mask) consistently with the inputs
-        for key in ("mask", "roi_mask", "bg_mask"):
+        # Crop any mask keyword arguments (e.g. mask) consistently with the inputs
+        for key in ("mask",):
             if isinstance(kwargs.get(key), Tensor):
                 kwargs[key] = self._apply_center_crop(kwargs[key])
 

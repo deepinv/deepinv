@@ -24,7 +24,6 @@ from . import mri
 
 from .metric import (
     Metric,
-    MaskedMetric,
     MSE,
     NMSE,
     PSNR,
