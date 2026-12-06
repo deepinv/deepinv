@@ -41,27 +41,27 @@ Explore the library
 
     .. grid-item-card:: Imaging operators
 
-        :ref:`Predefined imaging operators <physics_intro>`
+        :ref:`Model acquisition and noise <physics_intro>`
 
     .. grid-item-card:: Neural networks
 
-        :ref:`Reconstructors <reconstructors>` · :ref:`Pretrained models <pretrained-models>` · :ref:`Denoisers <denoisers>`
+        :ref:`Reconstructors <reconstructors>` · :ref:`Denoisers <denoisers>` · :ref:`Pretrained models <pretrained-models>`
 
     .. grid-item-card:: Reconstruction algorithms
 
         :ref:`Plug-and-play <iterative>` · :ref:`Optimization <optim>` · :ref:`Unfolding <unfolded>`
 
-    .. grid-item-card:: Training losses
+    .. grid-item-card:: Training
 
-        :ref:`Supervised and self-supervised losses <loss>`
+        :ref:`Trainer <trainer>` · :ref:`Supervised and self-supervised losses <loss>`
 
-    .. grid-item-card:: Sampling & diffusion
+    .. grid-item-card:: Sampling
 
-        :ref:`Sampling and diffusion methods <sampling>`
+        :ref:`MCMC and diffusion methods <sampling>`
 
     .. grid-item-card:: Datasets
 
-        :ref:`Datasets and data generation <datasets>`
+        :ref:`Build, generate or use predefined datasets <datasets>`
 
 Get started
 -----------
