@@ -170,7 +170,7 @@ class NAFNet(Reconstructor, Denoiser):
     :param str, None pretrained: use a pretrained network. If ``pretrained=None``, the weights
         will be initialized at random using Pytorch's default initialization. If
         ``pretrained='deblurring'`` or ``pretrained='denoising'``, the weights will be downloaded
-        from an online repository, which requires the architecture of the original paper (see
+        from the deepinv Hugging Face repository, which requires the architecture of the original paper (see
         above). Finally, ``pretrained`` can also be set as a path
         to the user's own pretrained weights. See :ref:`pretrained-weights <pretrained-weights>`
         for more details.
@@ -258,7 +258,12 @@ class NAFNet(Reconstructor, Denoiser):
                 mismatches = [
                     f"{k}: expected {v}, got {actual[k]}"
                     for k, v in expected.items()
-                    if list(actual[k]) != v
+                    if (
+                        list(actual[k])
+                        if isinstance(actual[k], (list, tuple))
+                        else actual[k]
+                    )
+                    != v
                 ]
                 if width not in (32, 64):
                     mismatches.append(f"width: expected 32 or 64, got {width}")
@@ -298,7 +303,7 @@ class NAFNet(Reconstructor, Denoiser):
         :param torch.Tensor x: Image to be restored.
         :param deepinv.physics.Physics physics: forward operator (not used).
 
-        :returns: (:class:`torch.Tensor`) restored image estimate.
+        :returns: restored image estimate.
         """
         _, _, H, W = x.shape
         inp = self.check_image_size(x)
