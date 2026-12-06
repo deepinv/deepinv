@@ -1,4 +1,6 @@
 from __future__ import annotations
+import warnings
+
 from torch.nn import Module
 
 from deepinv.optim.prior import PnP
@@ -26,8 +28,15 @@ class MoDL(BaseOptim):
         self,
         denoiser: Denoiser | Module = None,
         num_iter: int = 3,
-        apply_denoiser_first: bool = True,
+        apply_denoiser_first: bool = None,
     ):
+        if apply_denoiser_first is None:  # pragma: no cover
+            apply_denoiser_first = True
+            warnings.warn(
+                "MoDL now applies the denoiser before the data consistency term, as in the original work. "
+                "To get the behavior from previous deepinv versions, set apply_denoiser_first=False."
+            )
+
         # Select the data fidelity term
         data_fidelity = L2()
 
