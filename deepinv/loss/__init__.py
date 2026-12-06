@@ -24,6 +24,7 @@ from . import mri
 
 from .metric import (
     Metric,
+    MaskedMetric,
     MSE,
     NMSE,
     PSNR,
@@ -36,6 +37,8 @@ from .metric import (
     BRISQUE,
     NIMA,
     QNR,
+    CNR,
+    ContrastRecovery,
     cal_mse,
     cal_psnr,
     cal_mae,

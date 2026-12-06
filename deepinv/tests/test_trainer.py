@@ -257,13 +257,24 @@ def test_get_samples(
     iterator = iter(dataloader)
 
     trainer.setup_train(train=True)
-    x1, y1, physics1 = trainer.get_samples([iterator], g=0)
+    out1 = trainer.get_samples([iterator], g=0)
+    x1, y1, physics1 = out1["x"], out1["y"], out1["physics"]
     # take this out now as otherwise physics gets modified in place by next get_samples
     param1 = getattr(physics1, param_name)
     sigma1 = physics1.noise_model.sigma
-    x2, y2, physics2 = trainer.get_samples([iterator], g=0)
+    out2 = trainer.get_samples([iterator], g=0)
+    x2, y2, physics2 = out2["x"], out2["y"], out2["physics"]
     param2 = getattr(physics2, param_name)
     sigma2 = physics2.noise_model.sigma
+
+    # no extra batch data in this dataset
+    assert set(out1.keys()) == {"x", "y", "physics"}
+    assert set(out2.keys()) == {"x", "y", "physics"}
+
+    # legacy tuple unpacking still works but warns
+    with pytest.warns(DeprecationWarning, match="deprecated"):
+        xa, ya, physics_a = out2
+    assert torch.all(xa == x2) and torch.all(ya == y2)
 
     # Test GT same in our dummy dataset
     assert torch.all(x1 == x2)
@@ -322,7 +333,8 @@ def test_trainer_physics_generator_params(
         fs: typing.ClassVar = []
 
         def step(self, *args, **kwargs):
-            x, y, physics_cur = self.get_samples(self.current_train_iterators, 0)
+            samples = self.get_samples(self.current_train_iterators, 0)
+            x, y, physics_cur = samples["x"], samples["y"], samples["physics"]
             self.ys += [y.item()]
             self.fs += [physics_cur.f]
 
@@ -684,7 +696,8 @@ def test_dataloader_formats(
         device=device,
     )
     trainer.setup_train()
-    x, y, physics = trainer.get_samples([iter(dataloader)], 0)
+    samples = trainer.get_samples([iter(dataloader)], 0)
+    x, y, physics = samples["x"], samples["y"], samples["physics"]
 
     # fmt: off
     def assert_x_none(x): assert x is None
@@ -1252,3 +1265,117 @@ def test_trained_model_not_used_for_no_learning_metrics(
 
         assert math.isclose(metrics["PSNR"], model_performance)
         assert math.isclose(metrics["PSNR no learning"], learning_free_performance)
+
+
+def test_trainer_masked_metric_from_dataset_dict(device, tmpdir, rng):
+    r"""
+    Test that extra keys of a dict-output dataset (e.g. ``mask``) are passed to the metrics.
+    """
+    imsize = (1, 16, 16)
+    N = 4
+
+    class MaskDataset(ImageDataset):
+        def __init__(self):
+            self.x = torch.rand(N, *imsize, generator=rng)
+            # corrupt only the region outside the mask, so masked and unmasked PSNR differ
+            self.y = self.x.clone()
+            self.y[:, :, imsize[-1] // 2 :] += 0.5
+            self.mask = torch.zeros(N, *imsize)
+            self.mask[:, :, : imsize[-1] // 2] = 1.0
+            super().__init__(use_dict_output=True)
+
+        def __getitem__(self, i):
+            return {"x": self.x[i], "y": self.y[i], "mask": self.mask[i]}
+
+        def __len__(self):
+            return N
+
+    class IdentityPhysics(Physics):
+        def A(self, x, **kwargs):
+            return x
+
+        def A_adjoint(self, y, **kwargs):
+            return y
+
+    class IdentityModel(torch.nn.Module):
+        def forward(self, y, physics=None, **kwargs):
+            return y
+
+    dataloader = DataLoader(MaskDataset(), batch_size=2)
+
+    trainer = dinv.Trainer(
+        model=IdentityModel(),
+        physics=IdentityPhysics(),
+        optimizer=None,
+        train_dataloader=None,
+        eval_dataloader=dataloader,
+        metrics=[dinv.metric.PSNR()],
+        device=device,
+        save_path=tmpdir,
+        verbose=False,
+        show_progress_bar=False,
+    )
+    logs = trainer.test(dataloader)
+
+    # the mask from the dataset dict must reach the metric: PSNR equals the manual masked PSNR
+    ds = dataloader.dataset
+    x_net = ds.y.to(device)
+    x = ds.x.to(device)
+    mask = ds.mask.to(device)
+    mse_masked = ((x_net - x) ** 2 * mask).sum(dim=(1, 2, 3)) / mask.sum(dim=(1, 2, 3))
+    psnr_manual = (-10.0 * torch.log10(mse_masked + 1e-8)).mean().item()
+    assert math.isclose(logs["PSNR"], psnr_manual, rel_tol=1e-4)
+
+    # inside the mask the reconstruction is perfect, and the corruption outside the
+    # mask is ignored: masked PSNR is maximal and differs from the unmasked PSNR
+    assert math.isclose(logs["PSNR"], 80.0, abs_tol=1e-4)
+    psnr_unmasked = dinv.metric.PSNR(reduction="mean")(x_net, x).item()
+    assert logs["PSNR"] > psnr_unmasked + 10
+
+
+def test_get_samples_legacy_tuple_override(device, tmpdir, rng):
+    r"""
+    A Trainer subclass overriding get_samples_offline with the legacy tuple return
+    should keep working (with a DeprecationWarning) and simply not provide extra data.
+    """
+    imsize = (1, 8, 8)
+
+    class LegacyTrainer(Trainer):
+        def get_samples_offline(self, iterators, g):
+            data = batch_as_dict(next(iterators[g]))
+            return data["x"], data["y"], self.physics[g]
+
+    class DS(ImageDataset):
+        def __init__(self):
+            super().__init__(use_dict_output=True)
+            self.x = torch.rand(2, *imsize, generator=rng)
+
+        def __getitem__(self, i):
+            return {"x": self.x[i], "y": self.x[i].clone()}
+
+        def __len__(self):
+            return 2
+
+    class IdentityPhysics(Physics):
+        def A(self, x, **kwargs):
+            return x
+
+        def A_adjoint(self, y, **kwargs):
+            return y
+
+    dataloader = DataLoader(DS(), batch_size=2)
+    trainer = LegacyTrainer(
+        model=DummyModel(),
+        physics=IdentityPhysics(),
+        optimizer=None,
+        train_dataloader=dataloader,
+        save_path=tmpdir,
+        device=device,
+        verbose=False,
+        show_progress_bar=False,
+    )
+    trainer.setup_train(train=True)
+    with pytest.warns(DeprecationWarning, match="deprecated"):
+        out = trainer.get_samples([iter(dataloader)], g=0)
+    assert set(out.keys()) == {"x", "y", "physics"}
+    assert torch.all(out["x"] == out["y"])

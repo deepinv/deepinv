@@ -1,4 +1,5 @@
 from .metric import Metric
+from .masked import MaskedMetric, CNR, ContrastRecovery
 from .distortion import (
     MSE,
     NMSE,

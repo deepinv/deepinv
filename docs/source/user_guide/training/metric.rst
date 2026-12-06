@@ -118,6 +118,21 @@ Full reference metrics are used to measure the difference between the original `
 
    * - :class:`deepinv.loss.metric.RecoveryCoefficient`
      - :math:`\mathrm{RC}(\hat{x}, x) = \frac{\sum_{i \in \Omega} \hat{x}_i}{\sum_{i \in \Omega} x_i}`
+
+   * - :class:`deepinv.loss.metric.CNR`
+     - :math:`\mathrm{CNR}(\hat{x}) = \frac{\mu_{roi} - \mu_{bg}}{\sigma_{bg}}`, contrast-to-noise ratio between a region of interest and the background (no-reference)
+
+   * - :class:`deepinv.loss.metric.ContrastRecovery`
+     - :math:`\mathrm{CR}(\hat{x}, x) = \frac{\frac{\mu_{roi}}{\mu_{bg}} - 1}{\frac{a_{roi}}{a_{bg}} - 1} \times 100`, percentage of ground-truth contrast recovered in the reconstruction
+
+.. note::
+
+    Masked metrics such as :class:`deepinv.loss.metric.CNR` and :class:`deepinv.loss.metric.ContrastRecovery` take their
+    masks at call time, e.g. ``CNR()(x_net, roi_mask=roi, bg_mask=bg)``. The distortion metrics
+    :class:`deepinv.loss.metric.MSE`, :class:`deepinv.loss.metric.MAE` and :class:`deepinv.loss.metric.PSNR` also accept an
+    optional ``mask`` keyword to average only over the masked voxels, e.g. ``PSNR()(x_net, x, mask=mask)``.
+    When using the :class:`deepinv.Trainer`, return the mask as an extra key of the dataset dict
+    (e.g. ``{"x": x, "y": y, "mask": mask}``) and it is passed to the metrics automatically.
 .. _no-reference-metrics:
 
 No Reference Metrics

@@ -27,6 +27,8 @@ FULL_REFERENCE_METRICS = [
     "CosineSimilarity",
     "GMSD",
     "RecoveryCoefficient",
+    "CNR",
+    "ContrastRecovery",
 ]
 NO_REFERENCE_METRICS = [
     "BlurStrength",
@@ -81,6 +83,10 @@ def choose_full_reference_metric(metric_name, device, **kwargs) -> metric.Metric
         return metric.GMSD(**kwargs)
     elif metric_name == "RecoveryCoefficient":
         return metric.RecoveryCoefficient(**kwargs)
+    elif metric_name == "CNR":
+        return metric.CNR(**kwargs)
+    elif metric_name == "ContrastRecovery":
+        return metric.ContrastRecovery(**kwargs)
     else:
         raise ValueError("Incorrect metric name.")
 
@@ -170,20 +176,35 @@ def test_full_reference_metrics(
             pytest.skip("LPIPS requires 3 channel input.")
 
     def get_metric_kwargs(t):
-        return (
-            {"mask": torch.ones_like(t)} if metric_name == "RecoveryCoefficient" else {}
-        )
+        if metric_name == "RecoveryCoefficient":
+            return {"mask": torch.ones_like(t)}
+        elif metric_name in ("CNR", "ContrastRecovery"):
+            # single-channel masks so they stay broadcastable after complex_abs
+            roi_mask = torch.zeros(t.shape[0], 1, *t.shape[2:], device=t.device)
+            roi_mask[:, :, : t.shape[-2] // 2] = 1.0
+            return {"roi_mask": roi_mask, "bg_mask": 1.0 - roi_mask}
+        return {}
 
     if metric_name == "RecoveryCoefficient":
         with pytest.raises(
             ValueError, match="Recovery Coefficient requires a mask argument."
         ):
             m(x_hat, x)
+    elif metric_name == "CNR":
+        with pytest.raises(ValueError, match="CNR requires a `roi_mask` argument."):
+            m(x_hat, x)
+    elif metric_name == "ContrastRecovery":
+        with pytest.raises(
+            ValueError, match="ContrastRecovery requires a `roi_mask` argument."
+        ):
+            m(x_hat, x)
 
     # Test metric worse when image worse
     # In general, metrics can be either lower or higher = better
     # However, if we set train_loss=True, all metrics become lower = better.
-    if train_loss:
+    # CNR and ContrastRecovery are not distortion metrics (noise can increase contrast
+    # or land near the ideal CR by chance), so the monotonicity check does not apply.
+    if train_loss and metric_name not in ("CNR", "ContrastRecovery"):
         assert (
             m(x_hat, x, **get_metric_kwargs(x_hat)).item()
             > m(x, x, **get_metric_kwargs(x)).item()
@@ -721,3 +742,140 @@ def test_gmsd():
     x[:, :, :4] = 2
     out = gmsd(x_net, x)
     assert torch.isclose(out, torch.tensor((0.33,)), atol=3e-4)
+
+
+def test_masked_distortion_metrics(rng, device):
+    r"""Test that MSE/MAE/PSNR with a mask only average over the masked voxels."""
+    B, C, H, W = 3, 2, 8, 8
+    x = torch.rand(B, C, H, W, generator=rng, device=device)
+    x_net = x + 0.1 * torch.randn(B, C, H, W, generator=rng, device=device)
+
+    # binary mask over the top half, with a single channel (broadcast over C)
+    mask = torch.zeros(B, 1, H, W, device=device)
+    mask[:, :, : H // 2] = 1.0
+
+    # masked MSE equals manual masked computation (mask broadcast over channels)
+    mask_full = mask.expand_as(x)
+    mse_manual = ((x_net - x) ** 2 * mask_full).sum(dim=(1, 2, 3)) / mask_full.sum(
+        dim=(1, 2, 3)
+    )
+    assert torch.allclose(metric.MSE()(x_net, x, mask=mask), mse_manual)
+
+    mae_manual = ((x_net - x).abs() * mask_full).sum(dim=(1, 2, 3)) / mask_full.sum(
+        dim=(1, 2, 3)
+    )
+    assert torch.allclose(metric.MAE()(x_net, x, mask=mask), mae_manual)
+
+    psnr_manual = -10.0 * torch.log10(mse_manual + 1e-8)
+    assert torch.allclose(metric.PSNR()(x_net, x, mask=mask), psnr_manual)
+
+    # a mask of all ones gives the unmasked metric
+    ones = torch.ones_like(x)
+    assert torch.allclose(metric.MSE()(x_net, x, mask=ones), metric.MSE()(x_net, x))
+    assert torch.allclose(metric.PSNR()(x_net, x, mask=ones), metric.PSNR()(x_net, x))
+
+    # masks with fewer dims (e.g. (1, H, W)) broadcast correctly
+    mask_small = torch.zeros(1, H, W, device=device)
+    mask_small[:, : H // 2] = 1.0
+    assert torch.allclose(
+        metric.PSNR()(x_net, x, mask=mask_small), metric.PSNR()(x_net, x, mask=mask)
+    )
+
+    # non-broadcastable mask raises a ValueError
+    with pytest.raises(ValueError, match="not broadcastable"):
+        metric.PSNR()(x_net, x, mask=torch.zeros(3, 3, device=device))
+
+    # center_crop is applied to the mask as well
+    x_c = torch.rand(B, C, 12, 12, generator=rng, device=device)
+    x_net_c = x_c + 0.1 * torch.randn(B, C, 12, 12, generator=rng, device=device)
+    mask_c = torch.ones(B, 1, 12, 12, device=device)
+    out = metric.PSNR(center_crop=8)(x_net_c, x_c, mask=mask_c)
+    assert out.shape == (B,)
+
+
+def test_contrast_metrics(device):
+    r"""Test CNR and ContrastRecovery against manual computations."""
+    B, H, W = 2, 8, 8
+    x = torch.rand(B, 1, H, W, device=device)
+    x_net = x + 0.05 * torch.randn(B, 1, H, W, device=device)
+
+    roi_mask = torch.zeros(B, 1, H, W, device=device)
+    roi_mask[:, :, : H // 2] = 1.0
+    bg_mask = 1.0 - roi_mask
+
+    dims = (1, 2, 3)
+    mu_roi = (x_net * roi_mask).sum(dim=dims) / roi_mask.sum(dim=dims)
+    mu_bg = (x_net * bg_mask).sum(dim=dims) / bg_mask.sum(dim=dims)
+    sigma_bg = (
+        (((x_net - mu_bg.view(-1, 1, 1, 1)) ** 2) * bg_mask).sum(dim=dims)
+        / bg_mask.sum(dim=dims)
+    ).sqrt()
+    cnr_manual = (mu_roi - mu_bg) / (sigma_bg + 1e-7)
+    assert torch.allclose(metric.CNR()(x_net, roi_mask=roi_mask, bg_mask=bg_mask), cnr_manual, atol=1e-5)
+
+    # default bg_mask is the complement of the ROI mask
+    assert torch.allclose(
+        metric.CNR()(x_net, roi_mask=roi_mask),
+        metric.CNR()(x_net, roi_mask=roi_mask, bg_mask=bg_mask),
+    )
+
+    # ContrastRecovery is 100 for a perfect reconstruction
+    cr = metric.ContrastRecovery()
+    assert torch.allclose(
+        cr(x, x, roi_mask=roi_mask, bg_mask=bg_mask), 100.0 * torch.ones(B, device=device), atol=1e-2
+    )
+
+    # manual CR computation
+    a_roi = (x * roi_mask).sum(dim=dims) / roi_mask.sum(dim=dims)
+    a_bg = (x * bg_mask).sum(dim=dims) / bg_mask.sum(dim=dims)
+    cr_manual = ((mu_roi / (mu_bg + 1e-7) - 1) / (a_roi / (a_bg + 1e-7) - 1)) * 100
+    assert torch.allclose(cr(x_net, x, roi_mask=roi_mask, bg_mask=bg_mask), cr_manual, atol=1e-3)
+
+    # higher contrast in the ROI gives higher CNR
+    x_hi = x.clone()
+    x_hi[:, :, : H // 2] += 1.0
+    assert (metric.CNR()(x_hi, roi_mask=roi_mask, bg_mask=bg_mask) > metric.CNR()(x, roi_mask=roi_mask, bg_mask=bg_mask)).all()
+
+    # train_loss inversion: CR loss is |CR - 100|, CNR loss is -CNR
+    assert torch.allclose(
+        metric.ContrastRecovery(train_loss=True)(x, x, roi_mask=roi_mask, bg_mask=bg_mask),
+        torch.zeros(B, device=device), atol=1e-2,
+    )
+    cnr_val = metric.CNR()(x_net, roi_mask=roi_mask, bg_mask=bg_mask)
+    assert torch.allclose(
+        metric.CNR(train_loss=True)(x_net, roi_mask=roi_mask, bg_mask=bg_mask), -cnr_val
+    )
+
+    # errors
+    with pytest.raises(ValueError, match="requires a `roi_mask`"):
+        metric.CNR()(x_net)
+    with pytest.raises(ValueError, match="full-reference metric"):
+        metric.ContrastRecovery()(x_net, None, roi_mask=roi_mask)
+    with pytest.raises(ValueError, match="not broadcastable"):
+        metric.CNR()(x_net, roi_mask=torch.zeros(3, 3, device=device))
+
+
+def test_wrapped_metric_kwargs_introspection(device):
+    r"""
+    A Metric wrapping a raw function without **kwargs should ignore extra keyword
+    arguments (e.g. mask, model, physics passed by the Trainer) instead of crashing.
+    """
+    def my_mse(a, b):  # no **kwargs
+        return (a - b).pow(2).mean(dim=tuple(range(1, a.ndim)))
+
+    m = metric.Metric(metric=my_mse)
+    x = torch.rand(2, 1, 8, 8, device=device)
+    x_net = x + 0.1
+    out = m(x_net, x, mask=torch.ones_like(x), model=None, physics=None, y=None)
+    assert torch.allclose(out, my_mse(x_net, x))
+
+    # a wrapped function that does accept **kwargs still receives everything
+    seen = {}
+
+    def my_mse_kwargs(a, b, **kwargs):
+        seen.update(kwargs)
+        return (a - b).pow(2).mean(dim=tuple(range(1, a.ndim)))
+
+    m2 = metric.Metric(metric=my_mse_kwargs)
+    m2(x_net, x, mask=torch.ones_like(x), model=None)
+    assert seen["mask"] is not None and seen["model"] is None

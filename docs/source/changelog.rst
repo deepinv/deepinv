@@ -18,6 +18,7 @@ New Features
 - Add the ``sigma_t`` argument to :class:`deepinv.sampling.VariancePreservingDiffusion` and :class:`deepinv.sampling.VarianceExplodingDiffusion` for a custom noise level, and accept an SDE instance as the ``schedule`` of :class:`deepinv.sampling.DPS`, :class:`deepinv.sampling.DiffPIR` and :class:`deepinv.sampling.DDRM` (:gh:`1479` by `Minh Hai Nguyen`_)
 - Add :class:`deepinv.models.BM4D` for volumetric image denoising (:gh:`1203` by `Kaibo Tang`_)
 - Add the `norm` parameter to :class:`deepinv.models.DnCNN` for optional batch or instance normalization (:gh:`1346` by `Alex Chudasama`_).
+- Add masked metrics: :class:`deepinv.loss.metric.CNR` (contrast-to-noise ratio) and :class:`deepinv.loss.metric.ContrastRecovery` (contrast-recovery coefficient), an optional ``mask`` argument to :class:`deepinv.loss.metric.MSE`, :class:`deepinv.loss.metric.MAE` and :class:`deepinv.loss.metric.PSNR`, and pass extra dataset dict keys (e.g. ``mask``) to the metrics in :class:`deepinv.Trainer` (:gh:`1182`)
 
 Changed
 ^^^^^^^
@@ -41,6 +42,8 @@ Fixed
 - Fix the pinhole of :class:`deepinv.physics.generator.ConfocalBlurGenerator3D`, now sampled on the pixel grid with the right radius (:gh:`1501` by `Florian Sarron`_)
 - Fix the differentiability of :class:`deepinv.physics.generator.DiffractionBlurGenerator3D` and :class:`deepinv.physics.generator.ConfocalBlurGenerator3D` (:gh:`1501` by `Florian Sarron`_)
 - Compute per-sample statistics in :class:`deepinv.loss.metric.Metric` when ``norm_inputs="standardize"``, instead of statistics over the whole batch (:gh:`1317` by `digvijaysing`_)
+- :func:`deepinv.Trainer.get_samples` (and ``get_samples_online``/``get_samples_offline``) now return a dict with keys ``"x"``, ``"y"``, ``"physics"`` and any extra batch data; returning or unpacking the legacy tuple ``(x, y, physics)`` is deprecated and warns (:gh:`1182`)
+- :class:`deepinv.loss.metric.Metric` wrapping a raw function now only forwards the keyword arguments the function accepts, so extra keyword arguments (e.g. ``mask``) no longer raise a ``TypeError`` (:gh:`1182`)
 
 
 
