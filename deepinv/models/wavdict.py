@@ -590,7 +590,17 @@ class WaveletDictDenoiser(Denoiser):
                 p_p[p, ...] = prox(z_p[p, ...], ths)
             x = torch.mean(p_p, axis=0)
             for p in range(len(self.list_prox)):
-                z_p[p, ...] = x + z_p[p, ...] - p_p[p, ...]
+        # y: (B, C,...) -> z: (P, B, C,...)
+        z = y.expand(len(self.list_prox), *y.shape)
+        x = torch.zeros_like(y)
+        for it in range(self.max_iter):
+            x_prev = x
+            # prox_z: (P, B, C, ...)
+            prox_z = torch.stack([prox(z[p], ths) for p, prox in enumerate(self.list_prox)])
+            x = torch.mean(prox_z, axis=0)
+            
+            # x is broadcasted over the prox dim to match the shape of z and prox_z for the update
+            z = x + z - prox_z
             rel_crit = torch.linalg.norm((x - x_prev).flatten()) / torch.linalg.norm(
                 x.flatten() + 1e-6
             )
