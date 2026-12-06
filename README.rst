@@ -47,7 +47,7 @@ Install
 -------
 
 Install the latest stable release of ``deepinv`` with python 3.11 or higher
-(see `docs <https://deepinv.org/#install>`_ installing with `uv`, `pixi` and `conda`):
+(see `docs <https://deepinv.org/auto_examples/basics/demo_quickstart.html#install>`_ installing with `uv`, `pixi` and `conda`):
 
 .. code-block:: bash
 

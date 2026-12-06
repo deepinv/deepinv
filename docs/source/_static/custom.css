@@ -123,8 +123,6 @@ table.sortable-table thead th[data-sorted="desc"]::after {
 
 .landing-intro {
     max-width: 48rem;
-    font-size: 1.25rem;
-    line-height: 1.6;
 }
 
 .landing-intro p:last-child {
@@ -140,8 +138,7 @@ img.landing-abstract {
     border-radius: 1rem;
 }
 
-.landing-features .sd-card,
-.landing-showcase .sd-card {
+.landing-features .sd-card {
     border-radius: 0.75rem;
     overflow: hidden;
 }
@@ -150,36 +147,114 @@ img.landing-abstract {
     border-top: 3px solid var(--pst-color-primary);
 }
 
-.landing-showcase-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 1rem;
+.landing-showcase {
+    overflow: hidden;
+    border: 1px solid var(--pst-color-border);
+    border-radius: 0.75rem;
+    background: var(--pst-color-surface);
 }
 
-.landing-showcase-heading .rubric,
-.landing-showcase-heading p {
-    margin: 0;
-}
-
-.landing-showcase-heading .rubric {
-    font-size: 1.25rem;
-    margin-left: auto;
-    text-align: right;
+.landing-showcase .carousel-item {
+    /* Restore Bootstrap's slide layout after the Docutils container reset. */
+    width: 100%;
+    margin-right: -100%;
+    height: 16rem;
+    padding: 1.25rem 3.75rem 2.5rem;
 }
 
 img.landing-showcase-image {
+    display: block;
     width: 100%;
-    height: auto;
-    margin: 1.5rem 0;
+    height: 12rem;
+    margin: 0;
+    object-fit: contain;
     background: white;
+    border-radius: 0.5rem;
 }
 
-img.landing-showcase-image-padded {
-    box-sizing: border-box;
-    padding: 2rem;
-    padding-bottom: 0em;
+.landing-showcase .rubric {
+    margin: 0 0 0.75rem;
+    font-size: 1.1rem;
+    line-height: 1.4;
+}
+
+.landing-showcase p {
+    margin-bottom: 0.5rem;
+    font-size: 0.9rem;
+}
+
+.landing-showcase .carousel-control-prev,
+.landing-showcase .carousel-control-next {
+    top: 50%;
+    bottom: auto;
+    width: 2.75rem;
+    height: 2.75rem;
+    transform: translateY(-50%);
+    border: 1px solid var(--pst-color-border);
+    border-radius: 50%;
+    background: var(--pst-color-background);
+    opacity: 1;
+}
+
+.landing-showcase .carousel-control-prev {
+    left: 0.5rem;
+}
+
+.landing-showcase .carousel-control-next {
+    right: 0.5rem;
+}
+
+.landing-showcase .carousel-control-prev-icon,
+.landing-showcase .carousel-control-next-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    filter: brightness(0);
+}
+
+html[data-theme="dark"] .landing-showcase .carousel-control-prev-icon,
+html[data-theme="dark"] .landing-showcase .carousel-control-next-icon {
+    filter: none;
+}
+
+.landing-showcase .carousel-indicators {
+    margin-bottom: 0.5rem;
+}
+
+.landing-showcase .carousel-indicators button {
+    width: 0.5rem;
+    height: 0.5rem;
+    border: 8px solid transparent;
+    border-radius: 50%;
+    background-color: var(--pst-color-primary);
+    background-clip: padding-box;
+}
+
+@media (max-width: 767.98px) {
+    .landing-showcase .carousel-item {
+        height: 22rem;
+        padding: 1rem 1rem 3.5rem;
+    }
+
+    .landing-showcase .sd-container-fluid {
+        padding: 0;
+    }
+
+    img.landing-showcase-image {
+        height: 6rem;
+    }
+
+    .landing-showcase .rubric {
+        font-size: 1rem;
+    }
+
+    .landing-showcase .carousel-control-prev,
+    .landing-showcase .carousel-control-next {
+        top: auto;
+        bottom: 0.5rem;
+        width: 2.25rem;
+        height: 2.25rem;
+        transform: none;
+    }
 }
 
 .sphx-glr-tag-list:not(:empty) {

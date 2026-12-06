@@ -20,7 +20,7 @@ Follow this example to get started with DeepInverse in under 5 minutes.
 # 1. Install
 # ~~~~~~~~~~
 #
-# Install the latest **stable release** of ``deepinv`` with Python 3.10 or
+# Install the latest **stable release** of ``deepinv`` with Python 3.11 or
 # higher:
 #
 # .. tab-set::
