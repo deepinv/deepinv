@@ -1,5 +1,4 @@
 from __future__ import annotations
-from deepinv.utils.rng import _get_generator
 
 import math
 from abc import ABC, abstractmethod
@@ -160,7 +159,7 @@ class RandomPhaseRetrieval(PhaseRetrieval):
         self.img_size = img_size
         self.channelwise = channelwise
         self.dtype = dtype
-        self.rng = _get_generator(rng=rng, device=device)
+        self.rng = rng
 
         B = CompressedSensing(
             m=m,
@@ -171,7 +170,8 @@ class RandomPhaseRetrieval(PhaseRetrieval):
             rng=self.rng,
         )
         super().__init__(B, **kwargs)
-        self.register_buffer("initial_random_state", self.rng.get_state())
+        if self.rng:
+            self.register_buffer("initial_random_state", self.rng.get_state())
         self.name = "Random Phase Retrieval"
         self.to(device)
 

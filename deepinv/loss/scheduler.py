@@ -1,4 +1,3 @@
-from deepinv.utils.rng import _get_generator
 from torch import Generator, randint, Tensor, tensor
 from torch.nn import Module
 from deepinv.loss.loss import Loss
@@ -18,7 +17,7 @@ class BaseLossScheduler(Loss):
     def __init__(self, *loss: Loss, generator: Generator | None = None):
         super().__init__()
         self.losses = loss
-        self.rng = _get_generator(rng=generator, device=None)
+        self.rng = generator
 
     def schedule(self, epoch: int) -> list[Loss]:
         r"""

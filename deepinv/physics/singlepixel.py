@@ -1,5 +1,4 @@
 from __future__ import annotations
-from deepinv.utils.rng import _get_generator
 from deepinv.physics.forward import DecomposablePhysics
 import torch
 import numpy as np
@@ -354,8 +353,7 @@ class SinglePixelCamera(DecomposablePhysics):
         self.name = f"spcamera_m{m}"
         self.img_size = img_size
         self.fast = fast
-        self.rng = _get_generator(rng=rng, device=device)
-        self.register_buffer("initial_random_state", self.rng.get_state())
+        self.rng = rng
 
         if self.fast:
             _, H, W = img_size

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from deepinv.utils.rng import _get_generator
 from deepinv.physics.forward import LinearPhysics
 import torch
 import numpy as np
@@ -97,8 +96,9 @@ class CompressedSensing(LinearPhysics):
         self.img_size = img_size
         self.channelwise = channelwise
         self.dtype = dtype
-        self.rng = _get_generator(rng=rng, device=device)
-        self.register_buffer("initial_random_state", self.rng.get_state())
+        self.rng = rng
+        if self.rng:
+            self.register_buffer("initial_random_state", self.rng.get_state())
 
         if channelwise:
             n = int(np.prod(img_size[1:]))

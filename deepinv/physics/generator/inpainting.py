@@ -87,7 +87,7 @@ class BernoulliSplittingMaskGenerator(PhysicsGenerator):
     def step(
         self,
         batch_size=1,
-        input_mask: torch.Tensor = None,
+        input_mask: torch.Tensor | None = None,
         img_size: tuple | None = None,
         seed: int = None,
         **kwargs,

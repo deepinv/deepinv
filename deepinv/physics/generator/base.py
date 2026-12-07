@@ -1,5 +1,5 @@
 from __future__ import annotations
-from deepinv.utils.rng import _get_generator, _get_seed
+from deepinv.utils.rng import _get_seed
 import torch
 import torch.nn as nn
 from hashlib import sha256
@@ -65,8 +65,8 @@ class PhysicsGenerator(nn.Module):
 
         self.step_func = step
         self.kwargs = kwargs
-        self.factory_kwargs = {"device": device, "dtype": dtype}
-        self.rng = _get_generator(rng=rng, device=device)
+        self.factory_kwargs = {"device": torch.device(device), "dtype": dtype}
+        self.rng = rng
         # NOTE: There is no use in moving RNG states from one device to another
         # as Generator.set_state only supports inputs living on the CPU. Yet,
         # by registering the initial random state as a buffer, it might be
@@ -75,7 +75,9 @@ class PhysicsGenerator(nn.Module):
         # We could fix that by letting it be a regular class attribute instead
         # of a buffer but it would prevent it from being included in the
         # state dicts which is undesirable.
-        self.register_buffer("initial_random_state", self.rng.get_state().to(device))
+        if self.rng:
+            state = self.rng.get_state().to(device)
+            self.register_buffer("initial_random_state", state)
 
         # Set attributes
         for k, v in kwargs.items():
@@ -83,7 +85,7 @@ class PhysicsGenerator(nn.Module):
 
     @property
     def device(self) -> torch.device:
-        return self.rng.device
+        return self.factory_kwargs["device"]
 
     def step(self, batch_size: int = 1, seed: int = None, **kwargs) -> dict:
         r"""
@@ -142,11 +144,9 @@ class PhysicsGenerator(nn.Module):
             d = {k: x.get(k, 0) + y.get(k, 0) for k in set(x) | set(y)}
             return d
 
-        seed_self = _get_seed(self.rng)
-        seed_other = _get_seed(other.rng)
         return PhysicsGenerator(
             step=step,
-            rng=_get_generator(seed_self + seed_other, self.device),
+            rng=(self.rng or other.rng),  # None only if both are None
             device=self.device,
         )
 
