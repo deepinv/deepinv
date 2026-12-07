@@ -283,7 +283,8 @@ class LeastSquaresSolver(torch.autograd.Function):
         ctx.save_for_backward(solution, y, z, gamma)
         # Save other non-tensor contexts
         ctx.physics = physics
-        ctx.kwargs = kwargs
+        ctx.kwargs = {k: v for k, v in kwargs.items() if k != "Aty"}
+        # Aty is a forward-only precomputed A^T y
         ctx.gamma_orig_shape = gamma_orig_shape
 
         return solution
