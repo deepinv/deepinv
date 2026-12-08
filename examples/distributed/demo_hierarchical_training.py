@@ -1,21 +1,17 @@
-"""
-Hierarchical Distributed Training
----------------------------------
+r"""
+Distributed Training with Data Parallelism
+------------------------------------------
 
-This example combines DeepInv's spatial distribution with PyTorch Distributed
-Data Parallel (DDP). Processes in each row cooperate to denoise one image using
-tiles, while corresponding processes across rows train on independent images and
-synchronize gradients with DDP.
+When a training image is too large for one GPU, :func:`deepinv.distributed.distribute` splits it across several processes.
+This example shows how to use more processes to also train on several images in parallel, with PyTorch Distributed Data Parallel (DDP).
 
-Run four processes with two processes per inverse problem:
+With 4 processes and `inner_world_size=2`, 2 groups of 2 processes each train on their own image, and gradients are synchronized across all processes:
 
 .. code-block:: bash
 
-    torchrun --standalone --nproc_per_node=4 \
-        examples/distributed/demo_hierarchical_training.py --inner-world-size 2
+    torchrun --standalone --nproc_per_node=4 examples/distributed/demo_hierarchical_training.py --inner-world-size 2
 
-This creates two data-parallel replicas. The example is deliberately small and
-uses synthetic data, so it also runs with Gloo on a CPU-only machine.
+See the :ref:`unrolled example <sphx_glr_auto_examples_distributed_demo_unrolled_distributed.py>` for distributed training without data parallelism.
 """
 
 # %%
@@ -25,85 +21,43 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from deepinv.distributed import DistributedContext, distribute
-from deepinv.models import Denoiser
-
-
-class TinyDenoiser(Denoiser):
-    """Small trainable denoiser used to keep the example self-contained."""
-
-    def __init__(self):
-        super().__init__()
-        self.network = torch.nn.Sequential(
-            torch.nn.Conv2d(1, 8, kernel_size=3, padding=1),
-            torch.nn.ReLU(),
-            torch.nn.Conv2d(8, 1, kernel_size=3, padding=1),
-        )
-
-    def forward(self, x, sigma=None):
-        return self.network(x)
-
-
-def make_dataset(num_images=8, image_size=64, seed=0):
-    """Create deterministic clean/noisy pairs on the CPU."""
-    generator = torch.Generator().manual_seed(seed)
-    clean = torch.rand(num_images, 1, image_size, image_size, generator=generator)
-    noisy = clean + 0.1 * torch.randn(clean.shape, generator=generator)
-    return TensorDataset(noisy, clean)
-
+from deepinv.models import DnCNN
 
 parser = argparse.ArgumentParser()
-parser.add_argument(
-    "--inner-world-size",
-    type=int,
-    default=1,
-    help="Number of processes that cooperate on each image.",
-)
+parser.add_argument("--inner-world-size", type=int, default=1)
 args, _ = parser.parse_known_args()
 
 # %%
-# ``inner_world_size`` determines the two-dimensional process topology. With
-# four launched processes and a value of two, there are two independent DDP
-# replicas and two spatial ranks per image.
+# Create a small dataset of noisy and clean images, identical on all processes.
+rng = torch.Generator().manual_seed(0)
+clean_images = torch.rand(8, 1, 64, 64, generator=rng)
+noisy_images = clean_images + 0.1 * torch.randn(clean_images.shape, generator=rng)
+dataset = TensorDataset(noisy_images, clean_images)
+
+# %%
+# Train the denoiser. `inner_world_size` is the number of processes working on the same image.
 with DistributedContext(inner_world_size=args.inner_world_size, seed=0) as ctx:
-    dataset = make_dataset()
-    sampler = ctx.distributed_data_sampler(dataset, shuffle=True)
+    # Same images within a group, different images across groups
+    sampler = ctx.distributed_data_sampler(dataset)
     loader = DataLoader(dataset, batch_size=1, sampler=sampler)
 
-    model = TinyDenoiser().to(ctx.device)
-
-    # First distribute the computation for one image over each inner row.
-    model = distribute(
-        model,
-        ctx,
-        patch_size=32,
-        overlap=4,
-        tiling_dims=(2, 3),
-        max_batch_size=1,
-    )
-
-    # Then let PyTorch DDP synchronize independent samples across columns.
+    model = DnCNN(1, 1, depth=3, nf=8, pretrained=None, device=ctx.device)
+    # Split each image across the processes of a group
+    model = distribute(model, ctx, patch_size=32, overlap=4, tiling_dims=(2, 3))
+    # Synchronize gradients across all processes
     model = ctx.distributed_data_parallel(model)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 
     for epoch in range(2):
-        # Required for deterministic reshuffling by DistributedSampler.
-        sampler.set_epoch(epoch)
+        sampler.set_epoch(epoch)  # reshuffle the images
         epoch_loss = 0.0
-
         for noisy, clean in loader:
-            noisy = noisy.to(ctx.device)
-            clean = clean.to(ctx.device)
-
+            noisy, clean = noisy.to(ctx.device), clean.to(ctx.device)
             optimizer.zero_grad()
-            denoised = model(noisy, sigma=0.1)
-            loss = torch.nn.functional.mse_loss(denoised, clean)
+            loss = torch.nn.functional.mse_loss(model(noisy, sigma=0.1), clean)
             loss.backward()
             optimizer.step()
             epoch_loss += loss.item()
 
         if ctx.is_global_main:
-            print(
-                f"epoch={epoch} loss={epoch_loss / len(loader):.4f} "
-                f"inner_world_size={ctx.inner_world_size} "
-                f"dp_world_size={ctx.dp_world_size}"
-            )
+            print(f"Epoch {epoch}: loss={epoch_loss / len(loader):.4f}")

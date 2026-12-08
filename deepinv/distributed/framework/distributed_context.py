@@ -15,7 +15,7 @@ from deepinv.loss.metric import Metric
 from deepinv.distributed.framework.distributed_utils import gather_metric_scores
 
 
-def _reject_ddp_higher_order_gradient(grad):
+def _reject_ddp_higher_order_gradient(grad: torch.Tensor) -> torch.Tensor:
     """Raise an error before DDP modifies a differentiable gradient in-place."""
     if torch.is_grad_enabled() or grad.requires_grad:
         raise RuntimeError(
@@ -26,7 +26,7 @@ def _reject_ddp_higher_order_gradient(grad):
     return grad
 
 
-def _global_gradient_allreduce_hook(ctx, bucket):
+def _global_gradient_allreduce_hook(ctx: DistributedContext, bucket):
     """Reduce a DDP gradient bucket over all ranks (inner and data-parallel) at once."""
     tensor = bucket.buffer()
     if ctx.gradient_reduction == "mean":
@@ -53,9 +53,7 @@ class DistributedContext:
         The world size refers to the total number of processes (usually one per GPU).
         The rank of a process refers to its unique ID in the range [0, world_size-1].
 
-    By default, all processes work on the same sample. With ``inner_world_size``, processes are
-    split into inner groups of consecutive ranks: each group works on its own sample, and
-    gradients are synchronized across groups (data parallelism).
+    By default, all processes work on the same sample. If `inner_world_size` is set, each inner group of consecutive ranks works on its own sample, and gradients are synchronized across groups (data parallelism).
     Collectives and :meth:`local_indices` use the inner group by default.
 
     :param str | None backend: backend to use for distributed communication. If `None` (default), automatically selects NCCL for GPU or Gloo for CPU.
@@ -67,8 +65,7 @@ class DistributedContext:
         When `False`: all processes share the same seed for synchronized randomness.
     :param bool deterministic: whether to use deterministic cuDNN operations. Default is `False`.
     :param str | None device_mode: device selection mode. Options are `'cpu'`, `'gpu'`, or `None` for automatic. Default is `None`.
-    :param int | None inner_world_size: number of processes working on the same sample. Must divide the world size.
-        If `None` (default), all processes work on the same sample.
+    :param int | None inner_world_size: number of processes working on the same sample. Must divide the world size. If `None` (default), all processes work on the same sample.
     :param str gradient_reduction: `'mean'` (default) or `'sum'`, how gradients are reduced across processes.
 
     """
@@ -234,7 +231,7 @@ class DistributedContext:
     # ----------------------
     # Process groups
     # ----------------------
-    def _create_topology(self):
+    def _create_topology(self) -> None:
         """Create the inner groups (same sample) and data-parallel groups (different samples)."""
         world = self.global_world_size
         inner = self._requested_inner_world_size or world
@@ -261,7 +258,7 @@ class DistributedContext:
                     [list(range(i, world, inner)) for i in range(inner)]
                 )
 
-    def _new_group(self, groups: list[list[int]]):
+    def _new_group(self, groups: list[list[int]]) -> dist.ProcessGroup:
         """Create all groups (every rank must take part) and return the one of this rank."""
         if len(groups) == 1:
             return dist.group.WORLD
@@ -342,7 +339,7 @@ class DistributedContext:
         r"""
         Create a sampler giving the same samples within an inner group and different ones across groups.
 
-        Call ``sampler.set_epoch(epoch)`` before each shuffled epoch.
+        Call `sampler.set_epoch(epoch)` before each shuffled epoch.
 
         :param torch.utils.data.Dataset dataset: dataset to sample from.
         :param bool shuffle: whether to shuffle the samples. Default is `True`.
@@ -381,8 +378,7 @@ class DistributedContext:
         r"""
         Wrap a module with PyTorch DDP to train on different samples across inner groups.
 
-        Call :func:`deepinv.distributed.distribute` on the module first. DDP then synchronizes its gradients over
-        all processes. Higher-order gradients are not supported.
+        Call :func:`deepinv.distributed.distribute` on the module first. DDP then synchronizes its gradients over all processes. Higher-order gradients are not supported.
 
         :param torch.nn.Module module: module to wrap.
         :param kwargs: additional arguments for :class:`torch.nn.parallel.DistributedDataParallel`.
@@ -429,7 +425,7 @@ class DistributedContext:
         return ddp
 
     def is_ddp_managed_parameter(self, parameter: torch.nn.Parameter) -> bool:
-        r"""Whether DDP synchronizes the gradient of ``parameter``."""
+        r"""Whether DDP synchronizes the gradient of `parameter`."""
         return id(parameter) in self._ddp_managed_parameter_ids
 
     # ----------------------
@@ -487,7 +483,7 @@ class DistributedContext:
     def all_gather(self, x: torch.Tensor, group=None) -> torch.Tensor:
         r"""
         Gather one tensor per rank and return a stacked tensor of shape
-        ``(group_size, *x.shape)``.
+        `(group_size, *x.shape)`.
         """
         if not self.use_dist:
             return x.unsqueeze(0)
@@ -516,7 +512,7 @@ class DistributedContext:
         return dist.all_gather_object(obj_list, obj, group=self._default_group(group))
 
     def broadcast_object_list(
-        self, object_list: list, src: int = 0, group=None, device=None
+        self, object_list: list, src: int = 0, device=None, group=None
     ):
         if not self.use_dist:
             return object_list

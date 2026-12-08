@@ -38,8 +38,8 @@ def _distribute_physics(
     r"""
     Distribute a Physics object across multiple devices.
 
-    :param StackedPhysics | list[Physics] | Callable physics: Physics object to distribute.
-        Can be a StackedPhysics, list of Physics objects, or a factory function.
+    :param StackedPhysics | Physics | Sequence[Physics] | Callable | None physics: Physics object to distribute.
+        Can be a StackedPhysics, list of Physics objects, or a factory function. If `from_shard=True`, can also be a single Physics, or `None` if this rank has no operator.
     :param DistributedContext ctx: distributed context manager.
     :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Required if `from_shard=True`. Default is `None`.
     :param str | None type_object: type of physics object to distribute. Options are `'physics'` or `'linear_physics'`. Default is `'physics'`.
@@ -49,8 +49,7 @@ def _distribute_physics(
         - `'concatenated'`: Single concatenated tensor (best for medium/large tensors, minimal communication)
         - `'broadcast'`: Per-operator broadcasts (best for heterogeneous sizes or streaming)
         Default is `'concatenated'`.
-    :param bool from_shard: if `True`, `physics` only contains the operators of this rank (`None` if it has none).
-        Must be called by all ranks of the inner group. Default is `False`.
+    :param bool from_shard: if `True`, `physics` only contains the operators of this rank. Must be called by all ranks of the inner group. Default is `False`.
     :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
     :param kwargs: additional keyword arguments for DistributedStackedPhysics.
 
@@ -340,8 +339,7 @@ def _distribute_base_optim(
     :param BaseOptim model: unfolded model (``model.unfold`` must be ``True``),
         modified **in-place**.
     :param DistributedContext ctx: distributed context.
-    :param bool | None average: average (``True``) or sum (``False``) gradients across ranks.
-        Default ``None`` (uses ``ctx.gradient_reduction``).
+    :param bool | None average: average (`True`) or sum (`False`) gradients across ranks. If `None` (default), uses `ctx.gradient_reduction`.
     :param DistributedSignalStrategy | None tiling_strategy: tiling strategy
         forwarded to every :class:`DistributedProcessing` created. Default ``None``
         (falls back to the default tiling strategy).
@@ -478,10 +476,10 @@ def distribute(
         - Data fidelity terms: a list of :class:`deepinv.optim.DataFidelity` or :class:`deepinv.optim.StackedPhysicsDataFidelity`.
         - Priors/Denoisers: :class:`deepinv.models.Denoiser` or :class:`deepinv.optim.Prior` objects.
 
-    :param StackedPhysics | list[Physics] | Callable | Denoiser | DataFidelity | StackedPhysicsDataFidelity | list[DataFidelity] | torch.nn.Module | torch.nn.parameter.Parameter | Sequence[torch.nn.parameter.Parameter] object:
-        DeepInverse object to distribute.
+    :param StackedPhysics | Physics | list[Physics] | tuple[Physics, ...] | None | Callable | Denoiser | DataFidelity | StackedPhysicsDataFidelity | list[DataFidelity] | torch.nn.Module | torch.nn.parameter.Parameter | Sequence[torch.nn.parameter.Parameter] object:
+        DeepInverse object to distribute. A single Physics or `None` (no operator on this rank) requires `from_shard=True`.
     :param DistributedContext ctx: distributed context manager.
-    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Default is `None`.
+    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Required if `from_shard=True`. Default is `None`.
     :param str | None type_object: type of object to distribute. Options are `'physics'`, `'linear_physics'`,
         `'data_fidelity'`, `'denoiser'`, `'module'`, `'parameters'`, or `'auto'` for automatic detection.
         Default is `'auto'`.
@@ -490,7 +488,7 @@ def distribute(
         Generic ``torch.nn.Module`` instances are intentionally not supported by this
         API, to avoid ambiguous partial auto-distribution.
     :param torch.dtype | None dtype: data type for distributed object. Default is `torch.float32`.
-    :param bool from_shard: if `True`, the physics only contains the operators of this rank. Default is `False`.
+    :param bool from_shard: if `True`, the physics only contains the operators of this rank. Must be called by all ranks of the inner group. Default is `False`.
     :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
     :param str gather_strategy: strategy for gathering distributed results.
 

@@ -1,88 +1,58 @@
 r"""
-Pre-sharded distributed physics
-===============================
+Pre-sharded Distributed Physics
+-------------------------------
 
-This example adopts physics and measurements that were already sharded by the
-application. It is useful when constructing the full operator stack on every
-rank would be expensive or impossible, such as independent radio-interferometry
-w-planes.
+By default, :func:`deepinv.distributed.distribute` receives all the physics operators and shares them between processes.
+When building all operators on every process is too expensive (e.g. in radio interferometry), use `from_shard=True` so that each process only builds its own operators and measurements.
 
-Run on one process::
-
-    python examples/distributed/demo_sharded_physics.py
-
-or on several processes::
+.. code-block:: bash
 
     torchrun --standalone --nproc_per_node=2 examples/distributed/demo_sharded_physics.py
+
+See the :ref:`distributed physics example <sphx_glr_auto_examples_distributed_demo_physics_distributed.py>` for the default mode.
 """
 
+# %%
 import torch
 
 from deepinv.distributed import DistributedContext, distribute
 from deepinv.optim.data_fidelity import L2
-from deepinv.physics import LinearPhysics
+from deepinv.physics import Blur
+from deepinv.physics.functional import gaussian_blur
+from deepinv.utils import load_example
 
+# %%
+# Reconstruct an image from several blurred versions of it, with gradient descent.
+sigmas = [(0.5, 0.5), (1.0, 1.0), (1.5, 1.5), (2.0, 2.0)]  # one blur operator per value
 
-class ScaledPhysics(LinearPhysics):
-    """Small linear operator representing one independently built plane."""
+with DistributedContext(device_mode="cpu", seed=0) as ctx:
+    x_true = load_example("CBSD_0010.png", img_size=64, device=ctx.device)
 
-    def __init__(self, scale: float):
-        self.scale = scale
-        super().__init__(A=self._A, A_adjoint=self._A_adjoint)
+    # Choose the operators of this process: any partition works, here contiguous blocks
+    blocks = torch.arange(len(sigmas)).tensor_split(ctx.inner_world_size)
+    global_indices = blocks[ctx.inner_rank].tolist()
 
-    def _A(self, x):
-        return self.scale * x
-
-    def _A_adjoint(self, y):
-        return self.scale * y
-
-
-with DistributedContext(device_mode="cpu", seed=0, seed_offset=False) as ctx:
-    num_operators = 4
-
-    # The application owns the partition. Reversing the index before assigning
-    # it makes this deliberately different from DeepInv's round-robin rule.
-    global_indices = [
-        index
-        for index in range(num_operators)
-        if (num_operators - 1 - index) % ctx.inner_world_size == ctx.inner_rank
+    # Only build these operators
+    local_physics = [
+        Blur(gaussian_blur(sigma=sigmas[i]), padding="circular") for i in global_indices
     ]
-
-    # Only local operators are constructed. Real applications can do this in a
-    # CPU DataLoader worker and return the same plain index metadata.
-    local_physics = [ScaledPhysics(index + 1.0) for index in global_indices]
-    if not local_physics:
-        local_physics, supplied_indices = None, None
-    else:
-        supplied_indices = global_indices
-
     physics = distribute(
         local_physics,
         ctx,
         type_object="linear_physics",
         from_shard=True,
-        num_operators=num_operators,
-        global_indices=supplied_indices,
+        num_operators=len(sigmas),
+        global_indices=global_indices,
     )
 
-    x_true = torch.full((1, 1, 4, 4), 2.0, device=ctx.device)
-    x = torch.zeros_like(x_true, requires_grad=True)
-    local_y = [operator.A(x_true) for operator in physics.local_physics]
-    if not local_y:
-        local_y = None
+    # Measurements also stay local
+    local_y = physics.A(x_true, gather=False)
 
+    # The data fidelity takes local measurements, and returns the same gradient on all processes
     data_fidelity = distribute(L2(), ctx)
-    gradient = data_fidelity.grad(x, local_y, physics)
-    loss = data_fidelity.fn(x, local_y, physics)
-    loss.backward()
-
-    # Gathering is optional and restores global operator order.
-    gathered_prediction = physics.A(x_true, gather=True)
-    expected_gradient = -2.0 * sum(scale**2 for scale in range(1, 5))
-    assert len(gathered_prediction) == num_operators
-    assert torch.allclose(gradient, torch.full_like(x, expected_gradient))
-    assert torch.allclose(x.grad, gradient)
-
-    if ctx.is_global_main:
-        print("Global operator order:", list(range(num_operators)))
-        print("Reduced gradient value:", gradient[0, 0, 0, 0].item())
+    x = torch.zeros_like(x_true)
+    for it in range(5):
+        x = x - 0.25 * data_fidelity.grad(x, local_y, physics)
+        loss = data_fidelity.fn(x, local_y, physics)
+        if ctx.is_global_main:
+            print(f"Iteration {it}: data fidelity={loss.item():.4f}")

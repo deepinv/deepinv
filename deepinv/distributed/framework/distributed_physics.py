@@ -34,9 +34,9 @@ class DistributedStackedPhysics(Physics):
     :param DistributedContext ctx: distributed context manager.
     :param int num_operators: total number of physics operators.
     :param Callable | None factory: factory function that creates physics operators. Should have signature `factory(index, device, factory_kwargs) -> Physics`.
-    :param Sequence[Physics] | None local_physics: operators already owned by this rank when ``from_shard=True``.
-    :param Sequence[int] | None local_indexes: global indices corresponding positionally to ``local_physics``.
-    :param bool from_shard: use ``local_physics`` as is, instead of building operators with ``factory``. Default is `False`.
+    :param Sequence[Physics] | None local_physics: operators already owned by this rank when `from_shard=True`.
+    :param Sequence[int] | None local_indexes: global indices corresponding positionally to `local_physics`.
+    :param bool from_shard: use `local_physics` as is, instead of building operators with `factory`. Default is `False`.
     :param dict | None factory_kwargs: shared data dictionary passed to factory function. Default is `None`.
     :param torch.dtype | None dtype: data type for operations. Default is `None`.
     :param str gather_strategy: strategy for gathering distributed results. Options are:
@@ -323,9 +323,9 @@ class DistributedStackedLinearPhysics(DistributedStackedPhysics, LinearPhysics):
     :param int num_operators: total number of physics operators to distribute.
     :param Callable | None factory: factory function that creates linear physics operators.
         Should have signature `factory(index: int, device: torch.device, factory_kwargs: dict | None) -> LinearPhysics`.
-    :param Sequence[LinearPhysics] | None local_physics: operators already owned by this rank when ``from_shard=True``.
-    :param Sequence[int] | None local_indexes: global indices corresponding positionally to ``local_physics``.
-    :param bool from_shard: use ``local_physics`` as is, instead of building operators with ``factory``. Default is `False`.
+    :param Sequence[LinearPhysics] | None local_physics: operators already owned by this rank when `from_shard=True`.
+    :param Sequence[int] | None local_indexes: global indices corresponding positionally to `local_physics`.
+    :param bool from_shard: use `local_physics` as is, instead of building operators with `factory`. Default is `False`.
     :param dict | None factory_kwargs: shared data dictionary passed to factory function for all operators. Default is `None`.
     :param torch.dtype | None dtype: data type for operations. Default is `None`.
     :param str gather_strategy: strategy for gathering distributed results in forward operations.
@@ -368,8 +368,10 @@ class DistributedStackedLinearPhysics(DistributedStackedPhysics, LinearPhysics):
             if not isinstance(p, LinearPhysics):
                 raise ValueError("factory must return LinearPhysics instances.")
 
-    def _select_local_operator_inputs(self, values, name: str):
-        """Return the entries of ``values`` owned by this rank."""
+    def _select_local_operator_inputs(
+        self, values: TensorList | list[torch.Tensor] | None, name: str
+    ) -> TensorList | list[torch.Tensor]:
+        """Return the entries of `values` owned by this rank."""
         local_count = len(self.local_physics)
         if values is None:
             if self.from_shard and local_count == 0:
