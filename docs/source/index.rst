@@ -101,7 +101,9 @@ higher:
            pixi init && pixi add python
            pixi add --pypi deepinv
 
-.. dropdown:: Optional dependencies
+.. dropdown:: Advanced install
+
+    **Optional dependencies**
 
     .. tab-set::
         :sync-group: install
@@ -136,7 +138,7 @@ higher:
 
                pixi add --pypi "deepinv[dataset,denoisers,physics]"
 
-.. dropdown:: Latest nightly version
+    **Latest nightly version**
 
     .. tab-set::
         :sync-group: install
@@ -170,7 +172,7 @@ higher:
 
                pixi add --pypi "deepinv @ git+https://github.com/deepinv/deepinv.git"
 
-.. dropdown:: Update an existing installation
+    **Update an existing installation**
 
     .. tab-set::
         :sync-group: install
@@ -358,6 +360,16 @@ Research works using DeepInverse
         new bootstrap.Carousel("#research-showcase", {interval: false});
     });
     </script>
+
+.. rst-class:: sd-mt-4
+
+If you used DeepInverse in your research, we would love to showcase your work and share it with the community:
+
+.. button-link:: https://github.com/deepinv/deepinv/issues/new?template=paper-showcase.yml
+    :color: primary
+    :align: center
+
+    Submit your paper
 
 Contributing
 ------------
