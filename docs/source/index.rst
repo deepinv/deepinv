@@ -27,13 +27,13 @@ DeepInverse: a Python library for imaging with deep learning
 
 |stars| |pip install| |discord| |colab| |youtube| |paper|
 
-Explore the library
--------------------
-
 .. image:: figures/deepinv_schematic.png
     :alt: DeepInverse workflow from acquisition and simulation to reconstruction and evaluation.
     :class: landing-abstract
     :align: center
+
+Explore the library
+-------------------
 
 .. grid:: 1 2 3 3
     :gutter: 3
