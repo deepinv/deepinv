@@ -36,7 +36,7 @@ class DistributedStackedPhysics(Physics):
     :param Callable | None factory: factory function that creates physics operators. Should have signature `factory(index, device, factory_kwargs) -> Physics`.
     :param Sequence[Physics] | None local_physics: operators already owned by this rank when ``from_shard=True``.
     :param Sequence[int] | None local_indexes: global indices corresponding positionally to ``local_physics``.
-    :param bool from_shard: adopt ``local_physics`` without applying DeepInv's partition. Construction validates ownership collectively within the inner group.
+    :param bool from_shard: use ``local_physics`` as is, instead of building operators with ``factory``. Default is `False`.
     :param dict | None factory_kwargs: shared data dictionary passed to factory function. Default is `None`.
     :param torch.dtype | None dtype: data type for operations. Default is `None`.
     :param str gather_strategy: strategy for gathering distributed results. Options are:
@@ -88,50 +88,41 @@ class DistributedStackedPhysics(Physics):
             if factory is None:
                 raise ValueError("factory is required when from_shard=False.")
             self.local_indexes = ctx.local_indices(num_operators)
+
+            # Broadcast shared object (lightweight) once (root=0) if present
             self.factory_kwargs = factory_kwargs
             if ctx.use_dist and factory_kwargs is not None:
                 obj = [factory_kwargs if ctx.inner_rank == 0 else None]
                 self.ctx.broadcast_object_list(obj, src=0)
                 self.factory_kwargs = obj[0]
 
+            # Build local physics
             self.local_physics = []
             for i in self.local_indexes:
                 p_i = factory(i, ctx.device, self.factory_kwargs)
                 self.local_physics.append(p_i)
 
     def _validate_shard_ownership(self) -> None:
-        """Collectively validate a pre-sharded operator partition."""
-        local_errors = []
-        if (
-            isinstance(self.num_operators, bool)
-            or not isinstance(self.num_operators, int)
-            or self.num_operators < 0
-        ):
-            local_errors.append(
-                f"num_operators must be a non-negative integer, got {self.num_operators!r}"
-            )
+        """Check that each operator is owned by exactly one rank of the inner group."""
+        n = self.num_operators
+        valid_n = type(n) is int and n >= 0
+        errors = []
+        if not valid_n:
+            errors.append(f"num_operators must be a non-negative integer, got {n!r}")
         if len(self.local_physics) != len(self.local_indexes):
-            local_errors.append(
+            errors.append(
                 "local physics and global_indices must have the same length, got "
                 f"{len(self.local_physics)} and {len(self.local_indexes)}"
             )
-
-        valid_num_operators = (
-            isinstance(self.num_operators, int)
-            and not isinstance(self.num_operators, bool)
-            and self.num_operators >= 0
-        )
         seen = set()
         for index in self.local_indexes:
-            if isinstance(index, bool) or not isinstance(index, int):
-                local_errors.append(f"global index {index!r} is not an integer")
+            if type(index) is not int:
+                errors.append(f"global index {index!r} is not an integer")
                 continue
-            if valid_num_operators and not 0 <= index < self.num_operators:
-                local_errors.append(
-                    f"global index {index} is outside [0, {self.num_operators})"
-                )
+            if valid_n and not 0 <= index < n:
+                errors.append(f"global index {index} is outside [0, {n})")
             if index in seen:
-                local_errors.append(f"global index {index} is duplicated locally")
+                errors.append(f"global index {index} is duplicated locally")
             seen.add(index)
 
         expected_type = (
@@ -139,55 +130,33 @@ class DistributedStackedPhysics(Physics):
             if isinstance(self, DistributedStackedLinearPhysics)
             else Physics
         )
-        for position, physics in enumerate(self.local_physics):
-            if not isinstance(physics, expected_type):
-                local_errors.append(
-                    f"local physics at position {position} must be a "
-                    f"{expected_type.__name__}, got {type(physics).__name__}"
-                )
-
-        payload = {
-            "num_operators": self.num_operators,
-            "indices": list(self.local_indexes),
-            "errors": local_errors,
-        }
-        gathered = [None] * self.ctx.inner_world_size
-        self.ctx.all_gather_object(gathered, payload)
-
-        errors = []
-        for inner_rank, rank_payload in enumerate(gathered):
-            errors.extend(
-                f"inner rank {inner_rank}: {error}" for error in rank_payload["errors"]
-            )
-        counts = [rank_payload["num_operators"] for rank_payload in gathered]
-        if any(count != counts[0] for count in counts[1:]):
-            errors.append(
-                "inner ranks disagree on num_operators: "
-                + ", ".join(
-                    f"rank {rank}={count!r}" for rank, count in enumerate(counts)
-                )
-            )
-
-        if valid_num_operators and not errors:
-            owners: dict[int, list[int]] = {}
-            for inner_rank, rank_payload in enumerate(gathered):
-                for index in rank_payload["indices"]:
-                    owners.setdefault(index, []).append(inner_rank)
-            duplicates = {
-                index: ranks for index, ranks in owners.items() if len(ranks) > 1
-            }
-            missing = sorted(set(range(self.num_operators)) - set(owners))
-            if duplicates:
+        for p in self.local_physics:
+            if not isinstance(p, expected_type):
                 errors.append(
-                    "global indices have multiple owners: "
-                    + ", ".join(
-                        f"{index} on inner ranks {ranks}"
-                        for index, ranks in sorted(duplicates.items())
-                    )
+                    f"expected {expected_type.__name__}, got {type(p).__name__}"
                 )
+
+        # Gather errors before raising, so that all ranks fail together.
+        gathered = [None] * self.ctx.inner_world_size
+        self.ctx.all_gather_object(gathered, (n, self.local_indexes, errors))
+        counts, indexes, rank_errors = zip(*gathered, strict=True)
+
+        errors = [
+            f"inner rank {r}: {e}" for r, errs in enumerate(rank_errors) for e in errs
+        ]
+        if any(count != counts[0] for count in counts):
+            errors.append(f"inner ranks disagree on num_operators: {list(counts)}")
+        if not errors:
+            owners: dict[int, list[int]] = {}
+            for rank, rank_indexes in enumerate(indexes):
+                for index in rank_indexes:
+                    owners.setdefault(index, []).append(rank)
+            duplicates = {i: ranks for i, ranks in owners.items() if len(ranks) > 1}
+            missing = sorted(set(range(n)) - set(owners))
+            if duplicates:
+                errors.append(f"global indices have multiple owners: {duplicates}")
             if missing:
                 errors.append(f"missing global indices: {missing}")
-
         if errors:
             raise ValueError(
                 "Invalid pre-sharded physics ownership: " + "; ".join(errors)
@@ -356,7 +325,7 @@ class DistributedStackedLinearPhysics(DistributedStackedPhysics, LinearPhysics):
         Should have signature `factory(index: int, device: torch.device, factory_kwargs: dict | None) -> LinearPhysics`.
     :param Sequence[LinearPhysics] | None local_physics: operators already owned by this rank when ``from_shard=True``.
     :param Sequence[int] | None local_indexes: global indices corresponding positionally to ``local_physics``.
-    :param bool from_shard: adopt ``local_physics`` without repartitioning. Default is ``False``.
+    :param bool from_shard: use ``local_physics`` as is, instead of building operators with ``factory``. Default is `False`.
     :param dict | None factory_kwargs: shared data dictionary passed to factory function for all operators. Default is `None`.
     :param torch.dtype | None dtype: data type for operations. Default is `None`.
     :param str gather_strategy: strategy for gathering distributed results in forward operations.
@@ -400,7 +369,7 @@ class DistributedStackedLinearPhysics(DistributedStackedPhysics, LinearPhysics):
                 raise ValueError("factory must return LinearPhysics instances.")
 
     def _select_local_operator_inputs(self, values, name: str):
-        """Select global inputs or validate rank-local inputs in shard mode."""
+        """Return the entries of ``values`` owned by this rank."""
         local_count = len(self.local_physics)
         if values is None:
             if self.from_shard and local_count == 0:
@@ -411,7 +380,8 @@ class DistributedStackedLinearPhysics(DistributedStackedPhysics, LinearPhysics):
                 raise ValueError(
                     f"Distributed physics constructed with from_shard=True expects "
                     f"{local_count} local {name} entries aligned with "
-                    f"local_indexes={self.local_indexes}, but received {len(values)}."
+                    f"local_indexes={self.local_indexes}, but received {len(values)}. "
+                    "Pass only this rank's measurement shard in the same order."
                 )
             return values
         if len(values) == self.num_operators:

@@ -35,26 +35,26 @@ def _distribute_physics(
     global_indices: Sequence[int] | None = None,
     **kwargs,
 ) -> DistributedStackedPhysics | DistributedStackedLinearPhysics:
-    r"""Distribute a full physics stack or adopt a pre-sharded local stack.
+    r"""
+    Distribute a Physics object across multiple devices.
 
-    With ``from_shard=False`` (default), DeepInv assigns operators using
-    :meth:`DistributedContext.local_indices`. With ``from_shard=True``, ``physics``
-    contains only this rank's operators and ``global_indices`` gives their global
-    positions. Sharded construction is collective within ``ctx.inner_group``.
-
-    :param physics: Full physics collection/factory, or the current rank's local
-        physics in sharded mode. A local stack is flattened and a single
-        :class:`~deepinv.physics.Physics` becomes a one-element shard. Use ``None``
-        for an empty shard.
+    :param StackedPhysics | list[Physics] | Callable physics: Physics object to distribute.
+        Can be a StackedPhysics, list of Physics objects, or a factory function.
     :param DistributedContext ctx: distributed context manager.
-    :param int | None num_operators: global number of operators. Required in
-        sharded mode and for factories.
-    :param str | None type_object: ``"physics"`` or ``"linear_physics"``.
-    :param torch.dtype | None dtype: fallback dtype for empty reductions.
-    :param str gather_strategy: ``"naive"``, ``"concatenated"``, or ``"broadcast"``.
-    :param bool from_shard: adopt an already-built local shard. Default is ``False``.
-    :param global_indices: global index corresponding to each local operator.
-    :return: distributed physics wrapper.
+    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Required if `from_shard=True`. Default is `None`.
+    :param str | None type_object: type of physics object to distribute. Options are `'physics'` or `'linear_physics'`. Default is `'physics'`.
+    :param torch.dtype | None dtype: data type for distributed object. Default is `torch.float32`.
+    :param str gather_strategy: strategy for gathering distributed results. Options are:
+        - `'naive'`: Simple object serialization (best for small tensors)
+        - `'concatenated'`: Single concatenated tensor (best for medium/large tensors, minimal communication)
+        - `'broadcast'`: Per-operator broadcasts (best for heterogeneous sizes or streaming)
+        Default is `'concatenated'`.
+    :param bool from_shard: if `True`, `physics` only contains the operators of this rank (`None` if it has none).
+        Must be called by all ranks of the inner group. Default is `False`.
+    :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
+    :param kwargs: additional keyword arguments for DistributedStackedPhysics.
+
+    :return: Distributed version of the input Physics object.
     """
     wrapper = (
         DistributedStackedLinearPhysics
@@ -105,11 +105,16 @@ def _distribute_physics(
 
     if global_indices is not None:
         raise ValueError("global_indices is only valid when from_shard=True.")
-    if isinstance(physics, StackedPhysics):
+
+    # Physics factory
+    if isinstance(physics, (StackedPhysics, StackedLinearPhysics)):
+        # Extract physics_list from StackedPhysics
         physics_list_extracted = physics.physics_list
         num_operators = len(physics_list_extracted)
 
-        def physics_factory(idx, device, factory_kwargs):
+        def physics_factory(
+            idx: int, device: torch.device, factory_kwargs: dict | None
+        ):
             return physics_list_extracted[idx].to(device)
 
     elif callable(physics):
@@ -122,7 +127,9 @@ def _distribute_physics(
         physics_list_extracted = physics
         num_operators = len(physics_list_extracted)
 
-        def physics_factory(idx, device, factory_kwargs):
+        def physics_factory(
+            idx: int, device: torch.device, factory_kwargs: dict | None
+        ):
             return physics_list_extracted[idx].to(device)
 
     return wrapper(
@@ -333,8 +340,8 @@ def _distribute_base_optim(
     :param BaseOptim model: unfolded model (``model.unfold`` must be ``True``),
         modified **in-place**.
     :param DistributedContext ctx: distributed context.
-    :param bool | None average: override ``ctx.gradient_reduction`` for
-        replicated algorithm parameters. Default ``None``.
+    :param bool | None average: average (``True``) or sum (``False``) gradients across ranks.
+        Default ``None`` (uses ``ctx.gradient_reduction``).
     :param DistributedSignalStrategy | None tiling_strategy: tiling strategy
         forwarded to every :class:`DistributedProcessing` created. Default ``None``
         (falls back to the default tiling strategy).
@@ -483,10 +490,8 @@ def distribute(
         Generic ``torch.nn.Module`` instances are intentionally not supported by this
         API, to avoid ambiguous partial auto-distribution.
     :param torch.dtype | None dtype: data type for distributed object. Default is `torch.float32`.
-    :param bool from_shard: if ``True``, adopt a rank-local physics shard instead
-        of constructing DeepInv's round-robin partition. Default is ``False``.
-    :param Sequence[int] | None global_indices: global operator indices for the
-        rank-local physics, required for nonempty shards.
+    :param bool from_shard: if `True`, the physics only contains the operators of this rank. Default is `False`.
+    :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
     :param str gather_strategy: strategy for gathering distributed results.
 
         Options are:

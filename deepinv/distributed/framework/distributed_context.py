@@ -16,7 +16,7 @@ from deepinv.distributed.framework.distributed_utils import gather_metric_scores
 
 
 def _reject_ddp_higher_order_gradient(grad):
-    """Reject DDP reduction before it mutates a differentiable gradient."""
+    """Raise an error before DDP modifies a differentiable gradient in-place."""
     if torch.is_grad_enabled() or grad.requires_grad:
         raise RuntimeError(
             "Higher-order gradients are not supported by "
@@ -27,25 +27,10 @@ def _reject_ddp_higher_order_gradient(grad):
 
 
 def _global_gradient_allreduce_hook(ctx, bucket):
-    r"""Reduce one DDP gradient bucket over the complete process topology.
-
-    DDP normally reduces over ``ctx.dp_group`` only. A distributed DeepInv model
-    also partitions one sample over ``ctx.inner_group``, so its final parameter
-    gradient must contain both dimensions. Performing one global collective
-    makes DDP the sole owner of the final first-order gradient and avoids racing
-    its asynchronous bucket write against DeepInv's end-of-backward callback.
-    """
-    if torch.is_grad_enabled():
-        raise RuntimeError(
-            "Higher-order gradients are not supported by "
-            "DistributedContext.distributed_data_parallel(). Use the "
-            "autograd-aware DeepInv synchronization path without DDP instead."
-        )
-
+    """Reduce a DDP gradient bucket over all ranks (inner and data-parallel) at once."""
     tensor = bucket.buffer()
     if ctx.gradient_reduction == "mean":
-        # Divide before the SUM, as PyTorch's default DDP hook does, to reduce
-        # the chance of overflow for low-precision gradients.
+        # Divide before the sum, as DDP does, to avoid overflow in low precision.
         tensor.div_(ctx.global_world_size)
     return (
         dist.all_reduce(tensor, group=dist.group.WORLD, async_op=True)
@@ -55,10 +40,10 @@ def _global_gradient_allreduce_hook(ctx, bucket):
 
 
 class DistributedContext:
-    r"""Context manager for distributed computing.
+    r"""
+    Context manager for distributed computing.
 
-
-     Handles:
+    Handles:
     - Initialization/destruction of the process group (if `RANK` / `WORLD_SIZE` environment variables exist)
     - Backend choice: NCCL when one-GPU-per-process per node, else Gloo.
     - Device selection based on `LOCAL_RANK` and visible GPUs
@@ -68,29 +53,24 @@ class DistributedContext:
         The world size refers to the total number of processes (usually one per GPU).
         The rank of a process refers to its unique ID in the range [0, world_size-1].
 
-    By default, all processes cooperate on one inverse problem. Setting
-    ``inner_world_size`` creates a two-dimensional topology: contiguous groups
-    of inner processes cooperate on one sample, while processes with the same
-    inner rank form data-parallel groups.
+    By default, all processes work on the same sample. With ``inner_world_size``, processes are
+    split into inner groups of consecutive ranks: each group works on its own sample, and
+    gradients are synchronized across groups (data parallelism).
+    Collectives and :meth:`local_indices` use the inner group by default.
 
-    DeepInv collectives and :meth:`local_indices` operate on ``inner_group`` by
-    default. ``rank`` and ``world_size`` remain global aliases for backward
-    compatibility.
+    :param str | None backend: backend to use for distributed communication. If `None` (default), automatically selects NCCL for GPU or Gloo for CPU.
+    :param bool cleanup: whether to clean up the process group on exit. Default is `True`.
+    :param int | None seed: random seed for reproducible results. If provided, behavior depends on `seed_offset`. Default is `None`.
+    :param bool seed_offset: whether to add rank offset to seed (each rank gets `seed + rank`). Default is `True`.
+        When `True`: each process uses a unique seed for diverse random sequences.
+        If `inner_world_size` is set, processes of the same inner group share the same seed.
+        When `False`: all processes share the same seed for synchronized randomness.
+    :param bool deterministic: whether to use deterministic cuDNN operations. Default is `False`.
+    :param str | None device_mode: device selection mode. Options are `'cpu'`, `'gpu'`, or `None` for automatic. Default is `None`.
+    :param int | None inner_world_size: number of processes working on the same sample. Must divide the world size.
+        If `None` (default), all processes work on the same sample.
+    :param str gradient_reduction: `'mean'` (default) or `'sum'`, how gradients are reduced across processes.
 
-    :param str | None backend: distributed backend, selected automatically by default.
-    :param bool cleanup: destroy a global process group created here on exit.
-    :param int | None seed: random seed.
-    :param bool seed_offset: offset the seed by rank. With an explicit inner
-        topology, the data-parallel rank is used so inner ranks share a seed.
-    :param bool deterministic: use deterministic cuDNN operations.
-    :param str | None device_mode: ``'cpu'``, ``'gpu'``, or automatic if ``None``.
-    :param int | None inner_world_size: processes cooperating on one sample. It
-        must divide the global world size. ``None`` preserves legacy behavior.
-    :param {"mean", "sum"} gradient_reduction: reduction applied when DeepInv
-        synchronizes replicated parameter and input gradients. ``"mean"``
-        keeps gradient scale independent of the process count and is the
-        default. The selected operation has the same meaning for first- and
-        higher-order gradients.
     """
 
     def __init__(
@@ -104,6 +84,9 @@ class DistributedContext:
         inner_world_size: int | None = None,
         gradient_reduction: Literal["mean", "sum"] = "mean",
     ):
+        r"""
+        Initialize the distributed context manager.
+        """
         if inner_world_size is not None and (
             isinstance(inner_world_size, bool)
             or not isinstance(inner_world_size, int)
@@ -118,19 +101,19 @@ class DistributedContext:
         self.seed = seed
         self.seed_offset = seed_offset
         self.deterministic = deterministic
-        self.device_mode = device_mode
+        self.device_mode = device_mode  # "cpu", "gpu", or None (auto)
         self._requested_inner_world_size = inner_world_size
         self.gradient_reduction = gradient_reduction
 
+        # set in __enter__
         self.created_dist = False
         self.use_dist = False
         self.global_world_size = 1
         self.global_rank = 0
-        self.world_size = 1
-        self.rank = 0
+        self.world_size = 1  # alias of global_world_size
+        self.rank = 0  # alias of global_rank
         self.local_rank = 0
         self.local_world_size = 1
-
         self.inner_group = None
         self.inner_rank = 0
         self.inner_world_size = 1
@@ -138,8 +121,6 @@ class DistributedContext:
         self.dp_group = None
         self.dp_rank = 0
         self.dp_world_size = 1
-        self.dp_group_ranks = [0]
-
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._dist_wrapper_cache: dict[str, Callable[..., Any]] = {}
         self._param_sync_scheduled_tasks: set[int] = set()
@@ -153,23 +134,17 @@ class DistributedContext:
 
         # Count GPUs *visible to this process* (respects CUDA_VISIBLE_DEVICES)
         visible_gpus = torch.cuda.device_count()
-        cuda_ok = torch.cuda.is_available() and visible_gpus > 0
+        cuda_ok = torch.cuda.is_available() and (visible_gpus > 0)
 
         # Get number of processes and ranks
         self.local_world_size = int(os.environ.get("LOCAL_WORLD_SIZE", 1))
         self.local_rank = int(os.environ.get("LOCAL_RANK", 0))
-        self.global_rank = int(os.environ.get("RANK", 0))
-        self.global_world_size = int(os.environ.get("WORLD_SIZE", 1))
+        self.rank = int(os.environ.get("RANK", 0))
+        self.world_size = int(os.environ.get("WORLD_SIZE", 1))
 
         if should_init_pg:
             backend = self.backend
             if backend is None:
-                # Backend decision considering device_mode:
-                #   - If device_mode is "cpu", always use Gloo
-                #   - If device_mode is "gpu", always use NCCL (will fail if no GPU)
-                #   - If auto (None), decide based on available resources:
-                #     * If each node has at least as many *visible* GPUs as processes per node -> NCCL
-                #     * Otherwise -> Gloo (e.g., GPU oversubscription or CPU)
                 if self.device_mode == "cpu":
                     backend = "gloo"
                 elif self.device_mode == "gpu":
@@ -178,42 +153,64 @@ class DistributedContext:
                             "GPU mode requested but NCCL backend not available"
                         )
                     backend = "nccl"
-                elif (
-                    cuda_ok
-                    and dist.is_nccl_available()
-                    and self.local_world_size <= visible_gpus
-                ):
-                    backend = "nccl"
                 else:
-                    backend = "gloo"
+                    # Auto mode
+                    if (
+                        cuda_ok
+                        and dist.is_nccl_available()
+                        and (self.local_world_size <= visible_gpus)
+                    ):
+                        backend = "nccl"
+                    else:
+                        backend = "gloo"
+
             dist.init_process_group(backend=backend)
             self.created_dist = True
 
         # Refresh flags from the actual PG (in case we didn't init)
         self.use_dist = dist.is_initialized()
         if self.use_dist:
-            self.global_world_size = dist.get_world_size()
-            self.global_rank = dist.get_rank()
-        self.rank = self.global_rank
-        self.world_size = self.global_world_size
+            self.world_size = dist.get_world_size()
+            self.rank = dist.get_rank()
+        self.global_world_size = self.world_size
+        self.global_rank = self.rank
 
         # ---- Device selection ----
         if self.device_mode == "cpu":
+            # Force CPU mode
             self.device = torch.device("cpu")
         elif self.device_mode == "gpu":
+            # Force GPU mode (require CUDA)
             if not cuda_ok:
                 raise RuntimeError(
                     "GPU mode requested but CUDA not available or no visible GPUs"
                 )
-            dev_index = 0 if visible_gpus == 1 else self.local_rank % visible_gpus
-            self.device = torch.device(f"cuda:{dev_index}")
-            torch.cuda.set_device(self.device)
-        elif cuda_ok:
-            dev_index = 0 if visible_gpus == 1 else self.local_rank % visible_gpus
+            if visible_gpus == 1:
+                # GPU isolation is handled externally - use the only visible GPU
+                dev_index = 0
+            else:
+                # Multiple GPUs visible - map local_rank to device index
+                dev_index = self.local_rank % visible_gpus
             self.device = torch.device(f"cuda:{dev_index}")
             torch.cuda.set_device(self.device)
         else:
-            self.device = torch.device("cpu")
+            # Auto mode
+            if cuda_ok:
+                # When CUDA_VISIBLE_DEVICES is set externally (e.g., by SLURM/submitit),
+                # each process sees only its assigned GPU(s). In this case, if there's
+                # only 1 visible GPU per process, just use cuda:0 for all processes.
+                # Otherwise, map local_rank onto visible devices.
+                if visible_gpus == 1:
+                    # GPU isolation is handled externally - use the only visible GPU
+                    dev_index = 0
+                else:
+                    # Multiple GPUs visible - map local_rank to device index
+                    dev_index = self.local_rank % visible_gpus
+
+                self.device = torch.device(f"cuda:{dev_index}")
+                torch.cuda.set_device(self.device)
+            else:
+                self.device = torch.device("cpu")
 
         try:
             self._create_topology()
@@ -227,10 +224,6 @@ class DistributedContext:
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        # Only destroy process group if:
-        # 1. cleanup=True (caller wants cleanup)
-        # 2. We initialized it (created_dist=True)
-        # 3. It's still initialized
         if self.cleanup and self.created_dist and dist.is_initialized():
             try:
                 dist.barrier()
@@ -238,76 +231,97 @@ class DistributedContext:
                 pass
             dist.destroy_process_group()
 
+    # ----------------------
+    # Process groups
+    # ----------------------
     def _create_topology(self):
-        """Create row (inner) and column (data-parallel) process groups."""
-        requested = self._requested_inner_world_size
-        inner_world_size = self.global_world_size if requested is None else requested
-        if self.global_world_size % inner_world_size != 0:
+        """Create the inner groups (same sample) and data-parallel groups (different samples)."""
+        world = self.global_world_size
+        inner = self._requested_inner_world_size or world
+        if world % inner != 0:
             raise ValueError(
                 "inner_world_size must divide the global world size, got "
-                f"inner_world_size={inner_world_size} and "
-                f"global_world_size={self.global_world_size}"
+                f"inner_world_size={inner} and global_world_size={world}"
             )
 
-        self.inner_world_size = inner_world_size
-        self.dp_world_size = self.global_world_size // inner_world_size
-        self.inner_rank = self.global_rank % inner_world_size
-        self.dp_rank = self.global_rank // inner_world_size
-        inner_start = self.dp_rank * inner_world_size
-        self.inner_group_ranks = list(
-            range(inner_start, inner_start + inner_world_size)
-        )
-        self.dp_group_ranks = list(
-            range(self.inner_rank, self.global_world_size, inner_world_size)
-        )
+        self.inner_world_size = inner
+        self.dp_world_size = world // inner
+        self.dp_rank, self.inner_rank = divmod(self.global_rank, inner)
 
-        if not self.use_dist:
-            return
+        start = self.dp_rank * inner
+        self.inner_group_ranks = list(range(start, start + inner))
 
-        if self.inner_world_size == self.global_world_size:
-            self.inner_group = dist.group.WORLD
-        else:
-            for replica_rank in range(self.dp_world_size):
-                ranks = list(
-                    range(
-                        replica_rank * self.inner_world_size,
-                        (replica_rank + 1) * self.inner_world_size,
-                    )
+        # e.g. world=4, inner=2: inner groups [0, 1], [2, 3] and dp groups [0, 2], [1, 3]
+        if self.use_dist:
+            self.inner_group = self._new_group(
+                [list(range(i, i + inner)) for i in range(0, world, inner)]
+            )
+            if self.dp_world_size > 1:
+                self.dp_group = self._new_group(
+                    [list(range(i, world, inner)) for i in range(inner)]
                 )
-                group = dist.new_group(ranks=ranks)
-                if self.global_rank in ranks:
-                    self.inner_group = group
 
-        if self.dp_world_size == self.global_world_size:
-            self.dp_group = dist.group.WORLD
-        elif self.dp_world_size > 1:
-            for inner_rank in range(self.inner_world_size):
-                ranks = list(
-                    range(inner_rank, self.global_world_size, self.inner_world_size)
-                )
-                group = dist.new_group(ranks=ranks)
-                if self.global_rank in ranks:
-                    self.dp_group = group
+    def _new_group(self, groups: list[list[int]]):
+        """Create all groups (every rank must take part) and return the one of this rank."""
+        if len(groups) == 1:
+            return dist.group.WORLD
+        own_group = None
+        for ranks in groups:
+            group = dist.new_group(ranks=ranks)
+            if self.global_rank in ranks:
+                own_group = group
+        return own_group
 
+    # ----------------------
+    # Post-init knobs
+    # ----------------------
     def _post_init_setup(self):
+        # Seeding (rank offset for reproducible-but-unique RNG per process)
         if self.seed is not None:
-            if self.seed_offset:
-                offset = (
-                    self.dp_rank
-                    if self._requested_inner_world_size is not None
-                    else self.global_rank
-                )
-            else:
-                offset = 0
-            s = self.seed + offset
+            # Processes working on the same sample must share the same seed
+            offset = (
+                self.rank if self._requested_inner_world_size is None else self.dp_rank
+            )
+            s = self.seed + (offset if (self.use_dist and self.seed_offset) else 0)
             torch.manual_seed(s)
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(s)
 
+        # Deterministic cuDNN
         if self.deterministic:
             torch.backends.cudnn.benchmark = False
             torch.backends.cudnn.deterministic = True
 
+    # ----------------------
+    # Sharding
+    # ----------------------
+    def local_indices(self, num_items: int) -> list[int]:
+        r"""
+        Get local indices for this rank within its inner group, based on round robin sharding.
+
+        :param int num_items: total number of items to shard.
+        :return: list of indices assigned to this rank.
+        """
+        indices = [
+            i
+            for i in range(num_items)
+            if (i % self.inner_world_size) == self.inner_rank
+        ]
+
+        # Warning for efficiency, but allow empty indices (don't raise error)
+        if self.inner_world_size > 1 and len(indices) == 0:
+            warnings.warn(
+                f"Inner rank {self.inner_rank} has no work items to process "
+                f"(num_items={num_items}, inner_world_size={self.inner_world_size}). "
+                f"Consider reducing inner_world_size or increasing the workload for better efficiency.",
+                UserWarning,
+            )
+
+        return indices
+
+    # ----------------------
+    # Data parallelism
+    # ----------------------
     @property
     def is_global_main(self) -> bool:
         """Whether this process is global rank zero."""
@@ -318,25 +332,6 @@ class DistributedContext:
         """Whether this process is rank zero in its inner group."""
         return self.inner_rank == 0
 
-    @property
-    def is_dp_main(self) -> bool:
-        """Whether this process is rank zero in its data-parallel group."""
-        return self.dp_rank == 0
-
-    def local_indices(self, num_items: int) -> list[int]:
-        r"""Get indices assigned to this rank within its inner group."""
-        indices = [
-            i for i in range(num_items) if i % self.inner_world_size == self.inner_rank
-        ]
-        if self.inner_world_size > 1 and len(indices) == 0:
-            warnings.warn(
-                f"Inner rank {self.inner_rank} has no work items to process "
-                f"(num_items={num_items}, inner_world_size={self.inner_world_size}). "
-                "Consider reducing inner_world_size or increasing the workload.",
-                UserWarning,
-            )
-        return indices
-
     def distributed_data_sampler(
         self,
         dataset: Dataset,
@@ -344,18 +339,25 @@ class DistributedContext:
         seed: int | None = None,
         drop_last: bool = False,
     ) -> DistributedSampler:
-        r"""Create a sampler that shards data across replicas, not inner ranks.
+        r"""
+        Create a sampler giving the same samples within an inner group and different ones across groups.
 
-        Every process in an inner group receives the same sample indices. Call
-        ``sampler.set_epoch(epoch)`` before each shuffled epoch.
+        Call ``sampler.set_epoch(epoch)`` before each shuffled epoch.
+
+        :param torch.utils.data.Dataset dataset: dataset to sample from.
+        :param bool shuffle: whether to shuffle the samples. Default is `True`.
+        :param int | None seed: shuffling seed. If `None` (default), uses the seed of the context.
+        :param bool drop_last: drop the last samples instead of repeating some to get an even split. Default is `False`.
+        :return: the sampler.
         """
-        sampler_seed = self.seed if seed is None and self.seed is not None else seed
+        if seed is None:
+            seed = self.seed or 0
         return DistributedSampler(
             dataset,
             num_replicas=self.dp_world_size,
             rank=self.dp_rank,
             shuffle=shuffle,
-            seed=0 if sampler_seed is None else sampler_seed,
+            seed=seed,
             drop_last=drop_last,
         )
 
@@ -376,23 +378,15 @@ class DistributedContext:
     def distributed_data_parallel(
         self, module: torch.nn.Module, **kwargs
     ) -> torch.nn.Module:
-        r"""Wrap a module with PyTorch DDP and synchronize its gradients.
+        r"""
+        Wrap a module with PyTorch DDP to train on different samples across inner groups.
 
-        The module is returned unchanged for a single data-parallel replica.
-        DeepInv objects should first be passed to
-        :func:`deepinv.distributed.distribute`.
+        Call :func:`deepinv.distributed.distribute` on the module first. DDP then synchronizes its gradients over
+        all processes. Higher-order gradients are not supported.
 
-        DDP manages ordinary data-parallel gradients over ``dp_group``. When
-        inner parallelism is also active, a communication hook reduces complete
-        gradient buckets over the global group, which is equivalent to reducing
-        over both orthogonal topology dimensions. Higher-order differentiation
-        through the DDP reducer is intentionally rejected; use the functional
-        DeepInv-only path for autograd-aware communication.
-
-        :raises TypeError: if ``module`` is not a :class:`torch.nn.Module`.
-        :raises ValueError: if ``gradient_reduction="sum"`` is requested for
-            pure data parallelism, where PyTorch standard DDP reducer always
-            averages gradients.
+        :param torch.nn.Module module: module to wrap.
+        :param kwargs: additional arguments for :class:`torch.nn.parallel.DistributedDataParallel`.
+        :return: the DDP module, or `module` unchanged if there is a single inner group.
         """
         if not isinstance(module, torch.nn.Module):
             raise TypeError(
@@ -416,42 +410,36 @@ class DistributedContext:
         if self.device.type == "cuda" and "device_ids" not in kwargs:
             kwargs["device_ids"] = [self.device.index]
             kwargs.setdefault("output_device", self.device.index)
-        incompatible = [
-            parameter
-            for parameter in module.parameters()
-            if getattr(
-                parameter,
-                "_deepinv_gradient_reduction",
-                self.gradient_reduction,
-            )
+        if any(
+            getattr(p, "_deepinv_gradient_reduction", self.gradient_reduction)
             != self.gradient_reduction
-        ]
-        if incompatible:
+            for p in module.parameters()
+        ):
             raise ValueError(
                 "DDP-managed parameters must use ctx.gradient_reduction; "
                 "remove the per-parameter average override or align it with the context"
             )
         ddp = DistributedDataParallel(module, process_group=self.dp_group, **kwargs)
         self._ddp_managed_parameter_ids.update(id(p) for p in module.parameters())
-        # Tensor hooks run before AccumulateGrad and DDP's reducer, allowing a
-        # clear error before DDP performs unsupported in-place bucket operations.
-        ddp._deepinv_higher_order_guard_handles = [
-            parameter.register_hook(_reject_ddp_higher_order_gradient)
-            for parameter in module.parameters()
-            if parameter.requires_grad
-        ]
+        for p in module.parameters():
+            if p.requires_grad:
+                p.register_hook(_reject_ddp_higher_order_gradient)
         if self.inner_world_size > 1:
             ddp.register_comm_hook(self, _global_gradient_allreduce_hook)
         return ddp
 
     def is_ddp_managed_parameter(self, parameter: torch.nn.Parameter) -> bool:
-        r"""Return whether DDP owns synchronization for ``parameter``."""
+        r"""Whether DDP synchronizes the gradient of ``parameter``."""
         return id(parameter) in self._ddp_managed_parameter_ids
 
+    # ----------------------
+    # Collectives (over the inner group by default)
+    # ----------------------
     def _default_group(self, group):
         return self.inner_group if group is None else group
 
     def _inner_src_to_global(self, src: int, group) -> int:
+        """Convert an inner source rank to the global rank expected by PyTorch."""
         if group is not None:
             return src
         if not 0 <= src < self.inner_world_size:
@@ -465,12 +453,16 @@ class DistributedContext:
     ) -> torch.Tensor:
         if not self.use_dist:
             return x
+
+        # Training/autograd path: return functional output (no copy-back).
         if x.requires_grad:
             if fn_functional is None:
                 raise AttributeError(
                     f"No functional autograd path available for '{fn.__name__}'"
                 )
             return fn_functional(x, **kwargs)
+
+        # Inference path: use in-place distributed op for memory efficiency.
         fn(x, **kwargs)
         return x
 
@@ -493,9 +485,13 @@ class DistributedContext:
         )
 
     def all_gather(self, x: torch.Tensor, group=None) -> torch.Tensor:
-        r"""Gather one tensor per rank in the selected group and stack them."""
+        r"""
+        Gather one tensor per rank and return a stacked tensor of shape
+        ``(group_size, *x.shape)``.
+        """
         if not self.use_dist:
             return x.unsqueeze(0)
+
         group = self._default_group(group)
         if x.requires_grad:
             try:
@@ -507,14 +503,14 @@ class DistributedContext:
             if isinstance(gathered, torch.Tensor):
                 return gathered
             return torch.stack(list(gathered), dim=0)
-        group_world_size = dist.get_world_size(group=group)
-        out_list = [torch.empty_like(x) for _ in range(group_world_size)]
+
+        out_list = [torch.empty_like(x) for _ in range(dist.get_world_size(group))]
         dist.all_gather(out_list, x, group=group)
         return torch.stack(out_list, dim=0)
 
     def all_gather_object(self, obj_list: list, obj: Any, group=None):
         if not self.use_dist:
-            if obj_list:
+            if len(obj_list) > 0:
                 obj_list[0] = obj
             return None
         return dist.all_gather_object(obj_list, obj, group=self._default_group(group))
@@ -539,6 +535,8 @@ class DistributedContext:
     def __getattr__(self, name):
         if name in self._dist_wrapper_cache:
             return self._dist_wrapper_cache[name]
+
+        # Fallback to dist for less common APIs (new_group, etc.).
         if hasattr(dist, name):
 
             def wrapper(*args, **kwargs):

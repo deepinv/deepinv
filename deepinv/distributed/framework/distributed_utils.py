@@ -209,8 +209,7 @@ def reduce_local_results(
     else:
         local_val = torch.stack(local_results, dim=0).sum(dim=0)
 
-    # 2. Shape synchronization. The source is the first rank with a result; inner
-    # rank zero may legitimately own an empty shard.
+    # 2. Shape synchronization: ranks without results use the shape of the others
     if ctx.use_dist and reduce_op is not None:
         local_metadata = (
             (tuple(local_val.shape), local_val.dtype) if local_results else None
@@ -264,13 +263,13 @@ class DistributedGradientSync(torch.autograd.Function):
     @staticmethod
     def backward(autograd_ctx, grad_output):
         if autograd_ctx.dist_ctx.use_dist and grad_output is not None:
+            grad_output = grad_output.contiguous()  # required by NCCL
             # Use returned tensor so functional all_reduce paths (create_graph=True)
             # are preserved for higher-order differentiation.
-            grad_output = grad_output.contiguous()
             grad_output = autograd_ctx.dist_ctx.all_reduce(
                 grad_output, op=dist.ReduceOp.SUM
             )
-            # Reduction semantics must not change with differentiation order.
+            # all_reduce gives a SUM, so we divide by the group size for 'mean'.
             if (
                 autograd_ctx.dist_ctx.gradient_reduction == "mean"
                 and autograd_ctx.dist_ctx.inner_world_size > 1
@@ -285,11 +284,7 @@ class DistributedParameterSync(torch.autograd.Function):
     """
     Autograd function that reduces parameters gradients at the end of backward.
     Used to synchronize model updates in distributed processing.
-
-    The callback is retained for inner-only execution and ignored for parameters
-    owned by DDP. Its SUM/mean semantics come from
-    ``ctx.gradient_reduction`` and remain unchanged during
-    higher-order differentiation.
+    Parameters managed by DDP are skipped.
     """
 
     @staticmethod
@@ -303,9 +298,8 @@ class DistributedParameterSync(torch.autograd.Function):
         if autograd_ctx.dist_ctx.use_dist:
             # Queue synchronization at end-of-backward, when all grads are accumulated.
             dist_ctx = autograd_ctx.dist_ctx
-            # DDP-owned parameters are reduced by its communication hook. Mixing
-            # this callback with DDP bucket finalization can overwrite one of the
-            # two reductions and desynchronize inner ranks.
+            # DDP already reduces its own parameters: doing it twice would
+            # desynchronize the ranks.
             params = [
                 p
                 for p in autograd_ctx.parameters
@@ -358,11 +352,10 @@ class DistributedReplicatedParameters:
     step sizes in unrolled algorithms) and are not otherwise handled by
     :class:`DistributedProcessing`.
 
-    :param DistributedContext ctx: distributed execution context.
-    :param parameters: replicated trainable parameters.
-    :param bool | None average: override the context reduction with mean
-        (``True``) or sum (``False``). By default, use
-        ``ctx.gradient_reduction``.
+    :param DistributedContext ctx: distributed context manager.
+    :param Sequence[torch.nn.Parameter] parameters: replicated trainable parameters.
+    :param bool | None average: average (`True`) or sum (`False`) gradients across ranks.
+        If `None` (default), uses ``ctx.gradient_reduction``.
     """
 
     def __init__(
@@ -383,7 +376,7 @@ class DistributedReplicatedParameters:
         if grad is None or not self.ctx.use_dist:
             return grad
         grad = self.ctx.all_reduce(grad, op=dist.ReduceOp.SUM)
-        # Keep the declared reduction invariant across differentiation orders.
+        # all_reduce gives a SUM, so we divide by the group size for the average.
         if self.average and self.ctx.inner_world_size > 1:
             grad = grad / float(self.ctx.inner_world_size)
         return grad
@@ -393,22 +386,11 @@ class DistributedReplicatedParameters:
             return
         p.grad = self._sync_grad_value(p.grad)
 
-    def _pre_accumulate_hook(self, p, grad):
-        if self.ctx.is_ddp_managed_parameter(p):
-            return grad
-        return self._sync_grad_value(grad)
-
     def _register_hooks(self):
         for p in self.parameters:
             if not p.requires_grad:
                 continue
-            if hasattr(p, "register_post_accumulate_grad_hook"):
-                h = p.register_post_accumulate_grad_hook(self._post_accumulate_hook)
-            else:
-                # Fallback for older torch versions.
-                h = p.register_hook(
-                    lambda grad, parameter=p: self._pre_accumulate_hook(parameter, grad)
-                )
+            h = p.register_post_accumulate_grad_hook(self._post_accumulate_hook)
             self._hooks.append(h)
 
     def remove_hooks(self):
@@ -688,8 +670,8 @@ def gather_tensorlist_broadcast(
             # Create receive buffer (needs to be right shape and device)
             tensor_to_send = torch.zeros(shape, dtype=dtype, device=ctx.device)
 
-        # Use the functional operation on every rank so the received tensor stays
-        # connected to autograd, and explicitly scope it to the inner group.
+        # Broadcast using functional API for autograd support
+        # dist_nn.broadcast returns the tensor (input on src, received on others)
         tensor_to_send = dist_nn.broadcast(
             tensor_to_send,
             src=ctx.inner_group_ranks[responsible_rank],

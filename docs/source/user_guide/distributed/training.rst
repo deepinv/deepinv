@@ -12,10 +12,9 @@ The API is the same as for :ref:`distributed reconstruction <distributed-reconst
 1. :class:`deepinv.distributed.DistributedContext` manages the processes and devices
 2. :func:`deepinv.distributed.distribute` converts deepinv objects to distributed versions
 
-DeepInv's intra-sample distribution can also be combined with `PyTorch
-DistributedDataParallel <https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html>`_
-(DDP). In that hierarchical configuration, small groups of ranks cooperate on
-large samples and DDP processes independent samples across those groups.
+By default, all ranks work on different parts of the same image or volume. This can be combined with
+`data-parallel training offered by pytorch <https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html>`_ (DDP),
+where groups of ranks work on different images, see `Data Parallelism`_.
 
 .. warning::
 
@@ -101,134 +100,47 @@ algorithm parameters.
 Data Parallelism
 ----------------
 
-Using every available GPU for one sample minimizes the latency of that sample,
-but it is not generally the best way to maximize training throughput. Once an
-inverse problem fits on a smaller group of GPUs, the remaining GPUs can process
-independent samples concurrently. This is especially effective when each
-forward/backward pass is long, because DDP gradient communication is then small
-relative to the computation between synchronizations.
-
-For :math:`N` total processes and :math:`g` processes per sample, DeepInv can run
-
-.. math::
-
-    R = N/g
-
-independent replicas. If one sample takes :math:`T(g)`, the relevant benchmark is
-
-.. math::
-
-    Q(g) = \frac{N/g}{T(g)}.
-
-A useful rule is to use the minimum intra-sample parallelism that makes the
-problem memory-feasible and reasonably compute-efficient, then use the remaining
-processes for data parallelism. Activation checkpointing remains an independent
-trade-off: it reduces stored activations but does not reduce the instantaneous
-memory needed by a layer's feature maps.
-
-Configure the topology with ``inner_world_size``:
+Once a sample fits on a few GPUs, it is usually faster to use the remaining GPUs to
+process other samples in parallel. Set ``inner_world_size`` to the number of
+processes working on the same sample, ideally the smallest one that fits in memory:
 
 .. code-block:: python
 
     with DistributedContext(inner_world_size=4, seed=0) as ctx:
-        ...
+        sampler = ctx.distributed_data_sampler(dataset)
+        train_loader = torch.utils.data.DataLoader(dataset, sampler=sampler)
 
-For 32 launched processes, this creates eight replicas with four inner ranks
-per sample. Contiguous ranks form the inner groups ``[0, 1, 2, 3]``,
-``[4, 5, 6, 7]``, and so on. Ranks at the same position in those groups form the
-DDP groups.
+        model = distribute(model, ctx, patch_size=256, overlap=64)
+        model = ctx.distributed_data_parallel(model)
 
-The context exposes both coordinates and process groups:
+With 32 processes, this creates 8 inner groups, ``[0, 1, 2, 3]``, ``[4, 5, 6, 7]``, etc.
+Each group works on its own sample, and gradients are synchronized across all processes.
+The position of a process is given by ``ctx.inner_rank`` (within its group) and
+``ctx.dp_rank`` (index of its group).
 
-.. code-block:: python
+- Always use :meth:`ctx.distributed_data_parallel <deepinv.distributed.DistributedContext.distributed_data_parallel>`
+  instead of wrapping the model with :class:`torch.nn.parallel.DistributedDataParallel` yourself,
+  otherwise gradients are not synchronized correctly. Standard DDP options can be passed as keyword arguments.
+- Trainable parameters must belong to the wrapped model. Other distributed parameters are only
+  synchronized within the inner group.
+- Higher-order gradients (``create_graph=True``) are not supported with DDP and raise an error.
 
-    ctx.global_rank
-    ctx.global_world_size
-    ctx.inner_group
-    ctx.inner_rank
-    ctx.inner_world_size
-    ctx.dp_group
-    ctx.dp_rank
-    ctx.dp_world_size
+**Gradient reduction**: gradients are averaged across processes by default. Use
+``DistributedContext(gradient_reduction="sum")`` to sum them instead. This is not available
+with ``inner_world_size=1``, as PyTorch DDP always averages gradients.
 
-DeepInv operations use ``ctx.inner_group`` automatically. Distribute the model
-for one sample first, then wrap it with DDP across replicas:
-
-.. code-block:: python
-
-    model = distribute(model, ctx, patch_size=256, overlap=64)
-    model = ctx.distributed_data_parallel(model)
-
-This method constructs PyTorch DDP with ``process_group=ctx.dp_group``.
-When inner parallelism is also active, DeepInv installs a DDP communication
-hook that reduces complete gradient buckets over the global process group. This
-single owner avoids races between DDP bucket finalization and DeepInv's
-end-of-backward parameter synchronization. Standard DDP options can be passed
-directly:
+**Validation metrics**: each group only sees a part of the validation set. Use
+:meth:`ctx.sync_metric <deepinv.distributed.DistributedContext.sync_metric>` to gather the
+scores of all groups:
 
 .. code-block:: python
 
-    model = ctx.distributed_data_parallel(
-        model,
-        static_graph=True,
-        find_unused_parameters=False,
-    )
+    metric = ctx.sync_metric(dinv.metric.PSNR())
 
-When there is only one data-parallel replica, the method returns the original
-model unchanged and DeepInv continues to synchronize gradients over the inner
-group. Do not replace :meth:`DistributedContext.distributed_data_parallel
-<deepinv.distributed.DistributedContext.distributed_data_parallel>` with a
-manual DDP wrapper in a hierarchical configuration: the manual wrapper would
-omit DeepInv's global gradient-bucket hook.
+.. note::
 
-The logical reduction still has two roles: combining contributions from ranks
-that decompose one inverse problem, and combining independent sample gradients.
-In hierarchical DDP these operations are implemented as one bucket collective.
-DDP waits until all uses of a parameter have accumulated, so repeated calls to
-the same denoiser in an unfolded model are reduced once per backward pass.
-
-Gradient Reduction Semantics
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Gradient synchronization uses an explicit reduction selected on the context:
-
-.. code-block:: python
-
-    with DistributedContext(
-        inner_world_size=4,
-        gradient_reduction="mean",
-    ) as ctx:
-        ...
-
-``"mean"`` is the default and keeps gradient scale independent of the number
-of participating processes. ``"sum"`` preserves the unnormalized sum. The
-selected meaning does not change when differentiating through the functional
-DeepInv synchronization path.
-Pure data parallelism (``inner_world_size=1``) uses PyTorch standard DDP
-reducer, which always averages gradients. DeepInv therefore rejects
-``gradient_reduction="sum"`` in that configuration instead of silently
-performing a different reduction. Hierarchical and inner-only configurations
-support both options.
-The legacy ``average`` option for explicitly distributed parameters overrides
-the context outside DDP. A DDP model requires all its parameters to agree with
-``ctx.gradient_reduction``, because one bucket cannot safely mix SUM and mean
-semantics.
-
-DDP accepts an :class:`torch.nn.Module`, not a standalone
-:class:`torch.nn.Parameter`. Parameters that should participate in data
-parallel synchronization must be registered on the wrapped module. In
-particular, :func:`deepinv.distributed.distribute` automatically registers and
-synchronizes the ``params_algo`` parameters of an unfolded ``BaseOptim`` model.
-An explicitly distributed parameter that remains outside the DDP-wrapped model
-is synchronized only over the inner group.
-
-DDP gradient buckets support first-order training only. Calling backward with
-``create_graph=True`` on a model returned by
-``ctx.distributed_data_parallel()`` raises an explicit error instead of
-silently producing invalid meta-gradients. Higher-order differentiation remains
-available without DDP, where DeepInv uses autograd-aware functional
-collectives. This limitation does not affect repeated denoiser calls in ordinary
-first-order training.
+    See :ref:`sphx_glr_auto_examples_distributed_demo_hierarchical_training.py`
+    for a complete example.
 
 
 Simple Training Pattern
@@ -300,34 +212,12 @@ In practice:
 - Move both images and measurements to ``ctx.device``.
 - If measurements are stored as a list or :class:`deepinv.utils.TensorList`, move each tensor to the device.
 
-With hierarchical data parallelism, samples must be sharded across replicas, not
-individual processes. Use the context helper:
+With `Data Parallelism`_, use :meth:`ctx.distributed_data_sampler <deepinv.distributed.DistributedContext.distributed_data_sampler>`
+instead, which gives the same samples to all ranks of an inner group and different ones to each group.
+Call ``sampler.set_epoch(epoch)`` at the start of each epoch to reshuffle the data.
 
-.. code-block:: python
-
-    sampler = ctx.distributed_data_sampler(dataset, shuffle=True)
-    train_loader = torch.utils.data.DataLoader(
-        dataset,
-        batch_size=1,
-        sampler=sampler,
-    )
-
-    for epoch in range(num_epochs):
-        sampler.set_epoch(epoch)
-        for batch in train_loader:
-            ...
-
-All inner ranks receive the same indices, while different ``dp_rank`` values
-receive different dataset partitions. Do not construct a default
-:class:`torch.utils.data.distributed.DistributedSampler` over the global world,
-because that would give cooperating inner ranks different samples.
-
-When ``inner_world_size`` is explicitly configured, ``seed_offset=True`` offsets
-the context seed by ``dp_rank``. Inner ranks therefore start from the same random
-state and independent replicas use different states. Matching seeds are not
-enough if different inner ranks execute a different number of random operations;
-for stochastic physics, crops, masks, or measurement generation, generate random
-parameters on inner rank zero and broadcast them when strict agreement is needed.
+Ranks of the same inner group also share the same random seed. If they do not make the same random
+calls (e.g., random masks or noise), generate the values on inner rank 0 and broadcast them.
 
 How Backward Works
 ------------------
@@ -392,17 +282,6 @@ Use ``torchrun`` to launch one process per GPU:
 .. code-block:: bash
 
     torchrun --nproc_per_node=4 my_training_script.py
-
-For example, four processes with two processes per sample create two DDP
-replicas:
-
-.. code-block:: bash
-
-    torchrun --standalone --nproc_per_node=4 \
-        examples/distributed/demo_hierarchical_training.py --inner-world-size 2
-
-See :ref:`sphx_glr_auto_examples_distributed_demo_hierarchical_training.py` for
-the complete example.
 
 The same script also works in single-process mode:
 
