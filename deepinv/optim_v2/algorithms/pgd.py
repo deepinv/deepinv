@@ -1,18 +1,30 @@
-import warnings
 from collections.abc import Callable, Iterable
 from typing import Literal, Sequence
-
 import torch
-
+from tqdm import tqdm
 from deepinv.loss.metric import Metric
-from deepinv.optim.data_fidelity import DataFidelity
-from deepinv.optim.prior import Prior
-from deepinv.optim_v2.algorithms.base import BaseOptim
+from deepinv.models import Reconstructor
+from deepinv.physics import Physics
+import warnings
+import torch.nn as nn
 from deepinv.optim_v2.backtracking import Backtracking
 from deepinv.utils.decorators import _deprecated_alias
+from deepinv.optim.prior import ZeroPrior, Prior
+from deepinv.optim.data_fidelity import (
+    DataFidelity,
+    ZeroFidelity,
+)
+from deepinv.optim_v2.algorithms.base import (
+    no_grad_unless_unfold,
+    get_iteration_param,
+    relative_residual,
+    objective as objective_fn,
+    stack_history,
+    _is_constant,
+)
 
 
-class PGD(BaseOptim):
+class PGD(Reconstructor):
     r"""
     Proximal gradient descent for minimizing :math:`\datafid{x}{y} + \lambda \reg{x}` where :math:`\datafid{x}{y}` is the data-fidelity term, :math:`\reg{x}` is the regularization term.
 
@@ -25,20 +37,10 @@ class PGD(BaseOptim):
 
     If the attribute ``first_step`` is set to ``"prior"``, the functions :math:`\datafid` and :math:`\reg` are inverted in the previous iteration.
 
-    .. note::
-        The data-fidelity terms and priors are registered as submodules (sequences are stored in a
-        :class:`torch.nn.ModuleList`). Their parameters, e.g. the weights of a denoiser, are therefore moved
-        with the model and trained along with it, independently of ``unfold`` and ``trainable_params``.
-        To keep them fixed, freeze them before building the algorithm, e.g. ``prior.requires_grad_(False)``.
-        Passing the same instance several times in a sequence shares its parameters across iterations.
+    To make the data-fidelity term, the prior or a parameter change along the iterations, pass a list with
+    one element per iteration, e.g. ``prior=[prior_0, ..., prior_K]`` or ``stepsize=[gamma_0, ..., gamma_K]``.
 
-    .. note::
-        By default (``unfold=False``), the iterations run under :func:`torch.no_grad`: no computational graph
-        is kept and the output does not require gradients, which saves memory at inference time.
-        Set ``unfold=True`` to keep the gradients through the iterations, e.g. to train the algorithm
-        parameters or a learned prior, or to differentiate the output with respect to the inputs.
-
-    Backtracking can be used to adapt the stepsize at each iteration. Backtracking consists in choosing
+    Backtracking can be used to aotomatically adapt the stepsize at each iteration. Backtracking consists in choosing
     the largest stepsize :math:`\gamma` such that, at each iteration, sufficient decrease of the cost function :math:`F` is achieved.
     For example, for Armijo backtracking, set ``backtracking=Armijo()``. See :class:`deepinv.optim_v2.Armijo` for details.
 
@@ -53,6 +55,19 @@ class PGD(BaseOptim):
         instance, e.g. ``[prior] * max_iter``, is not considered a change). In this case, the objective of iteration
         :math:`k` is used at iteration :math:`k`, so that backtracking compares values of the same objective.
 
+    By default (``unfold=False``), the iterations run under :func:`torch.no_grad`: no computational graph 
+    is kept and the output does not require gradients, which saves memory at inference time.
+    For training parameters or prior by unfolding the algorithm, set ``unfold=True``. 
+    The parameters listed in ``trainable_params`` are then registered as learnable and can be trained by backpropagation through the algorithm. 
+
+    .. note::
+        The data-fidelity terms and priors are registered as submodules. 
+        Their parameters, e.g. the weights of a denoiser, are therefore moved
+        with the model when ``unfold=True``. An optimizer built on ``model.parameters()`` trains them along with the algorithm parameters.
+        To keep them fixed, freeze them, e.g. ``prior.requires_grad_(False)``. 
+        Passing the same instance several times in a sequence shares its parameters across iterations.
+    
+        
     :param deepinv.optim.DataFidelity | Sequence[deepinv.optim.DataFidelity] data_fidelity: data-fidelity term :math:`\datafid`,
         or a sequence of data-fidelity terms, one per iteration. A sequence must contain either a single element,
         used at every iteration, or at least ``max_iter`` elements. A sequence of distinct instances makes the objective
@@ -137,83 +152,394 @@ class PGD(BaseOptim):
         g_first: bool | None = None,  # backward compatibility
         verbose: bool = False,
     ):
-        super().__init__(
-            data_fidelity=data_fidelity,
-            prior=prior,
-            first_step=first_step,
-            params={
-                "stepsize": stepsize,
-                "prior_weight": prior_weight,
-                "prior_param": prior_param,
-            },
-            max_iter=max_iter,
-            show_progress_bar=show_progress_bar,
-            metrics=metrics,
-            unfold=unfold,
-            trainable_params=trainable_params,
-            early_stop=early_stop,
-            crit_conv=crit_conv,
-            thres_conv=thres_conv,
-            g_first=g_first,
-            sigma_denoiser=sigma_denoiser,
-            verbose=verbose,
-        )
+        super().__init__()
+        if g_first is not None:
+            warnings.warn(
+                "Argument 'g_first' is deprecated and will be removed in a future version. "
+                "Use 'first_step' instead.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+            first_step = "prior" if g_first else "data_fidelity"
+        if first_step not in ("data_fidelity", "prior"):
+            raise ValueError(
+                f"first_step must be 'data_fidelity' or 'prior', got {first_step!r}."
+            )
+        self.first_step = first_step
+        self.max_iter = max_iter
+        self.show_progress_bar = show_progress_bar
+        if metrics is None:
+            from deepinv.loss.metric import PSNR
+
+            metrics = (PSNR(),)
+        self.metrics = metrics
+        # check that metrics have distinct class names
+        names = [type(metric).__name__ for metric in metrics]
+        if len(set(names)) != len(names):
+            raise ValueError(f"Metrics must have distinct class names, got {names}.")
         self.backtracking = backtracking
+        self.unfold = unfold
+        self._init_schedule(
+            "stepsize", stepsize, trainable="stepsize" in trainable_params
+        )
+        self._init_schedule(
+            "prior_weight", prior_weight, trainable="prior_weight" in trainable_params
+        )
+        if sigma_denoiser is not None:
+            if prior_param is not None:
+                raise TypeError(
+                    "Cannot specify both 'prior_param' and 'sigma_denoiser'."
+                )
+            prior_param = sigma_denoiser
+        self._init_schedule(
+            "prior_param", prior_param, trainable="prior_param" in trainable_params
+        )
+        if data_fidelity is None:
+            data_fidelity = ZeroFidelity()
+        if prior is None:
+            prior = ZeroPrior()
+        self.data_fidelity = self._init_modules("data_fidelity", data_fidelity)
+        self.prior = self._init_modules("prior", prior)
+        priors = self.prior if isinstance(self.prior, nn.ModuleList) else [self.prior]
+        self.has_objective = all(prior.explicit_prior for prior in priors)
+
+        self.varying_objective = not all(
+            _is_constant(param)
+            for param in (
+                self.prior_weight,
+                self.prior_param,
+                self.data_fidelity,
+                self.prior,
+            )
+        )
+
         if not self.has_objective and self.backtracking is not None:
             warnings.warn("The prior is not explicit. Backtracking is disabled.")
             self.backtracking = None
 
-    @property
-    def requires_objective(self):
-        r"""Backtracking needs the objective at the current iterate."""
-        return self.backtracking is not None
-
-    def _prox_grad(self, x, grad, terms, y, physics):
-        r"""Proximal gradient update from ``x`` with the gradient ``grad`` of the smooth term."""
-        stepsize, prior_weight = terms["stepsize"], terms["prior_weight"]
-        if self.first_step == "data_fidelity":
-            return terms["prior"].prox(
-                x - stepsize * grad, terms["prior_param"], gamma=stepsize * prior_weight
+        self.early_stop = early_stop
+        self.crit_conv = crit_conv
+        self.thres_conv = thres_conv
+        if self.crit_conv not in ("residual", "cost"):
+            raise ValueError(
+                f"crit_conv must be 'residual' or 'cost', got {self.crit_conv!r}."
             )
-        return terms["data_fidelity"].prox(
-            x - stepsize * prior_weight * grad, y, physics, gamma=stepsize
-        )
+        if self.crit_conv == "cost" and not self.has_objective:
+            raise ValueError("crit_conv='cost' requires an explicit objective.")
+        self.verbose = verbose
 
-    def step(self, state, terms, y, physics, objective=None):
+    def _init_schedule(self, name, param, trainable=False):
         r"""
-        One proximal gradient iteration, with backtracking on the stepsize if ``backtracking`` is set.
+        Store a stepsize or prior-weight iteration-dependent schedule as an attribute.
 
-        The accepted stepsize is written in ``terms["stepsize"]``. If no candidate is accepted, a warning is raised
-        and the algorithm stops.
+        Iterables (lists, tuples, generators) are converted once into a tensor with
+        one value per iteration. If ``trainable`` is ``True``, non-callable values are wrapped
+        in a :class:`torch.nn.Parameter` that keeps their shape.
+        Callables and existing :class:`torch.nn.Parameter` objects are stored unchanged.
+
+        :param str name: attribute name, e.g. ``"stepsize"``.
+        :param float, torch.Tensor, Iterable, Callable param: schedule value.
+        :param bool trainable: whether to register the value as a learnable parameter. Default: ``False``.
         """
-        x = state["x"]
-        grad = (
-            terms["data_fidelity"].grad(x, y, physics)
-            if self.first_step == "data_fidelity"
-            else terms["prior"].grad(x, terms["prior_param"])
-        )
-        if self.backtracking is None:
-            return {"x": self._prox_grad(x, grad, terms, y, physics)}
+        if isinstance(param, Iterable) and not isinstance(param, torch.Tensor):
+            param = torch.stack([torch.as_tensor(p) for p in param])
+        if (
+            isinstance(param, torch.Tensor)
+            and param.ndim > 0
+            and 1 < len(param) < self.max_iter
+        ):
+            raise ValueError(
+                f"The number of elements in the parameter {name} is inferior to max_iter."
+            )
+        if (
+            trainable
+            and self.unfold
+            and param is not None
+            and not callable(param)
+            and not isinstance(param, nn.Parameter)
+        ):
+            param = nn.Parameter(torch.as_tensor(param))
+        setattr(self, name, param)
 
-        for _ in range(self.backtracking.max_steps):
-            x_next = self._prox_grad(x, grad, terms, y, physics)
-            with torch.no_grad():
-                objective_next = self._objective(x_next, terms, y, physics)
-                accepted = self.backtracking.accept(
-                    x,
-                    x_next,
-                    terms["stepsize"],
-                    objective_x=objective,
-                    objective_candidate=objective_next,
-                )
-            if accepted:
-                return {"x": x_next, "objective": objective_next}
-            terms["stepsize"] = self.backtracking.update(terms["stepsize"])
-            if self.verbose:
-                print(
-                    f"Backtracking: stepsize reduced to {float(terms['stepsize']):.3e}"
-                )
-        warnings.warn(
-            f"Backtracking failed after {self.backtracking.max_steps} trials. Stopping."
+    def _init_modules(self, name, modules):
+        r"""
+        Store a data-fidelity term or prior, possibly changing at each iteration.
+
+        Sequences are converted into a :class:`torch.nn.ModuleList` with one element per iteration,
+        or a single element used at every iteration. Single modules are returned unchanged.
+        """
+        if not isinstance(modules, (list, tuple, nn.ModuleList)):
+            return modules
+        if 1 < len(modules) < self.max_iter or len(modules) == 0:
+            raise ValueError(
+                f"The number of elements in {name} must be 1 or at least max_iter."
+            )
+        return nn.ModuleList(modules)
+
+    def _get_iteration_terms(self, iteration):
+        r"""Return the stepsize, prior weight, prior parameter, data fidelity and prior used at ``iteration``."""
+        return (
+            get_iteration_param(self.stepsize, iteration),
+            get_iteration_param(self.prior_weight, iteration),
+            get_iteration_param(self.prior_param, iteration),
+            get_iteration_param(self.data_fidelity, iteration),
+            get_iteration_param(self.prior, iteration),
         )
-        return None
+
+    def _check_conv(self, residual, objective_prev, objective):
+        r"""
+        Check the convergence criterion.
+
+        :param torch.Tensor residual: relative residual of the last step, shape ``(batch_size,)``.
+        :param torch.Tensor objective_prev: objective at the previous iterate.
+        :param torch.Tensor objective: objective at the current iterate.
+        :return: (bool) ``True`` if the criterion is below ``thres_conv`` for all elements of the batch.
+        """
+        if self.crit_conv == "residual":
+            crit = residual.max()
+        else:
+            crit = (
+                (objective_prev - objective).abs() / (objective_prev.abs() + 1e-06)
+            ).max()
+        return bool(crit < self.thres_conv)
+
+    def step(
+        self,
+        x,
+        data_fidelity,
+        prior,
+        stepsize,
+        prior_weight,
+        prior_param,
+        y,
+        physics,
+        grad=None,
+    ):
+        if self.first_step == "data_fidelity":
+            if grad is None:
+                grad = data_fidelity.grad(x, y, physics)
+            return prior.prox(
+                x - stepsize * grad,
+                prior_param,
+                gamma=stepsize * prior_weight,
+            )
+        else:
+            if grad is None:
+                grad = prior.grad(x, prior_param)
+            return data_fidelity.prox(
+                x - stepsize * prior_weight * grad, y, physics, gamma=stepsize
+            )
+
+    @no_grad_unless_unfold
+    def forward(
+        self,
+        y: torch.Tensor,
+        physics: Physics,
+        init: torch.Tensor = None,
+        x_gt: torch.Tensor = None,
+        get_diagnostic: bool = False,
+        get_trajectory: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, dict]:
+        r"""
+        Run proximal gradient descent for minimizing :math:`\datafid{x}{y} + \lambda \reg{x}`.
+
+        If ``unfold`` is ``False`` (default), this method runs under :func:`torch.no_grad`: the returned
+        reconstruction does not require gradients. Set ``unfold=True`` at initialization to backpropagate
+        through the algorithm.
+
+        :param torch.Tensor y: measurements.
+        :param deepinv.physics.Physics physics: forward model.
+        :param torch.Tensor init: initial iterate. If ``None``, the initial iterate is set to :math:`x_0 = A^*(y)`. Default: ``None``.
+        :param torch.Tensor x_gt: reference image for metrics. Default: ``None``.
+        :param bool get_diagnostic: whether to return the metrics and parameters along iterations. Default: ``False``.
+        :param bool get_trajectory: whether to store and return the trajectory in the diagnostic dictionary.
+                Implies ``get_diagnostic=True``. Default: ``False``.
+        :return: the reconstruction :math:`\hat{x}`. If ``get_diagnostic`` or ``get_trajectory`` is ``True``,
+            returns ``(x, diagnostic)`` where ``diagnostic`` is a dictionary with keys:
+
+            - ``"stepsize"``, ``"prior_weight"``: accepted values, shape ``(B, K)``,
+            - ``"residual"``: :math:`\|x_k - x_{k-1}\| / \|x_k\|`, shape ``(B, K)``,
+            - ``"objective"``: :math:`F(x_k)` for :math:`k = 0, \dots, K`, shape ``(B, K + 1)``, if the objective is
+              explicit, where :math:`x_k` is evaluated with the prior weight, prior parameter and terms of the iteration
+              that produced it.
+            - ``"metrics"``: ``{name: values}`` of shape ``(B, K + 1)``, if ``x_gt`` is given,
+            - ``"trajectory"``: list of iterates :math:`x_0, \dots, x_K` if ``get_trajectory`` is ``True``, else ``None``.
+
+            :math:`K` is the number of iterations performed.
+        """
+        x = physics.A_adjoint(y) if init is None else init
+
+        get_diagnostic = get_trajectory or get_diagnostic
+        trajectory = [x.detach().clone()] if get_trajectory else None
+
+        compute_objective = self.has_objective and (
+            get_diagnostic
+            or self.backtracking is not None
+            or (self.early_stop and self.crit_conv == "cost")
+        )
+
+        if get_diagnostic:
+
+            stepsize_values = []
+            prior_weight_values = []
+            prior_param_values = []
+            objective_values = [] if self.has_objective else None
+            residual_values = []
+            if x_gt is None:
+                if self.metrics:
+                    warnings.warn(
+                        "No ground truth provided. Metrics will not be computed.",
+                    )
+                metric_values = {}
+            else:
+                metric_values = {type(metric).__name__: [] for metric in self.metrics}
+
+            # fill metrics values for the initial iterate
+            with torch.no_grad():
+                if x_gt is not None:
+                    for metric in self.metrics:
+                        metric_values[type(metric).__name__].append(
+                            metric(x, x_gt).detach()
+                        )
+
+        objective = None
+
+        for iteration in tqdm(range(self.max_iter), disable=not self.show_progress_bar):
+
+            stepsize, prior_weight, prior_param, data_fidelity, prior = (
+                self._get_iteration_terms(iteration)
+            )
+
+            # F(x_0). If the objective varies along the iterations, backtracking needs F_{k+1}(x_k) to compare
+            # values of the same function. Otherwise, the objective of the previous iteration is reused.
+            if compute_objective and (
+                iteration == 0
+                or (self.varying_objective and self.backtracking is not None)
+            ):
+                with torch.no_grad():
+                    objective = objective_fn(
+                        x, y, physics, data_fidelity, prior, prior_weight, prior_param
+                    )
+                    if get_diagnostic and iteration == 0:
+                        objective_values.append(objective)
+
+            x_prev, objective_prev = x, objective
+
+            grad = (
+                data_fidelity.grad(x, y, physics)
+                if self.first_step == "data_fidelity"
+                else prior.grad(x, prior_param)
+            ) # compute the gradient outside the backtracking loop to avoid computing it multiple times if backtracking is used.
+
+            num_trials = (
+                self.backtracking.max_steps if self.backtracking is not None else 1
+            )
+            for _ in range(num_trials):
+                x_next = self.step(
+                    x,
+                    data_fidelity,
+                    prior,
+                    stepsize,
+                    prior_weight,
+                    prior_param,
+                    y,
+                    physics,
+                    grad,
+                )
+                if self.backtracking is None:
+                    x = x_next
+                    break
+                with torch.no_grad():
+                    objective_next = objective_fn(
+                        x_next,
+                        y,
+                        physics,
+                        data_fidelity,
+                        prior,
+                        prior_weight,
+                        prior_param,
+                    )
+                    accepted = self.backtracking.accept(
+                        x,
+                        x_next,
+                        stepsize,
+                        objective_x=objective_prev,
+                        objective_candidate=objective_next,
+                    )
+                if accepted:
+                    x = x_next
+                    objective = objective_next
+                    break
+                stepsize = self.backtracking.update(stepsize)
+                if self.verbose:
+                    print(f"Backtracking: stepsize reduced to {float(stepsize):.3e}")
+
+            else:  # no candidate accepted
+                warnings.warn(
+                    f"Backtracking failed after {num_trials} trials. Stopping at iteration {iteration}."
+                )
+                break
+
+            if compute_objective and self.backtracking is None:
+                with torch.no_grad():
+                    objective = objective_fn(
+                        x, y, physics, data_fidelity, prior, prior_weight, prior_param
+                    )
+
+            residual = None
+            if get_diagnostic or (self.early_stop and self.crit_conv == "residual"):
+                with torch.no_grad():
+                    residual = relative_residual(x_prev, x)
+
+            if get_diagnostic:
+                # Metric logging
+                with torch.no_grad():
+                    residual_values.append(residual)
+                    if x_gt is not None:
+                        for metric in self.metrics:
+                            metric_values[type(metric).__name__].append(
+                                metric(x, x_gt).detach()
+                            )
+                    if objective is not None:
+                        objective_values.append(objective.detach())
+
+                # Stepsize logging
+                stepsize_values.append(torch.as_tensor(stepsize).detach().clone())
+                prior_weight_values.append(
+                    torch.as_tensor(prior_weight).detach().clone()
+                )
+                if prior_param is not None:
+                    prior_param_values.append(
+                        torch.as_tensor(prior_param).detach().clone()
+                    )
+
+            if get_trajectory:
+                trajectory.append(x.detach().clone())
+
+            if self.early_stop and self._check_conv(
+                residual, objective_prev, objective
+            ):
+                if self.verbose:
+                    print(
+                        f"Iteration {iteration}, convergence criterion reached. Stopping early."
+                    )
+                break
+
+        batch_size = x.shape[0]
+
+        if not get_diagnostic:
+            return x
+        diagnostic = {
+            "residual": stack_history(residual_values, batch_size),
+            "metrics": {
+                n: stack_history(v, batch_size) for n, v in metric_values.items()
+            },
+            "stepsize": stack_history(stepsize_values, batch_size),
+            "prior_weight": stack_history(prior_weight_values, batch_size),
+            "trajectory": trajectory,
+        }
+        if objective_values:
+            diagnostic["objective"] = stack_history(objective_values, batch_size)
+        if prior_param_values:
+            diagnostic["prior_param"] = stack_history(prior_param_values, batch_size)
+        return x, diagnostic
