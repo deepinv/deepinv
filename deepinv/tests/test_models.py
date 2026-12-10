@@ -2388,3 +2388,21 @@ def test_icecream_model(device):
 
     with pytest.raises(ValueError):
         model.reconstruct(vol, physics, stride=8)
+
+    # training pairs: same location in both halves, reproducible with the generator
+    halves = torch.arange(2 * 10 * 12 * 9, dtype=torch.float32).reshape(1, 2, 10, 12, 9)
+    halves[:, 1] = halves[:, 0] + 0.5
+    dataset = dinv.models.Icecream.SubTomogramPairs(
+        halves, size=8, n_samples=5, rng=torch.Generator().manual_seed(1)
+    )
+    pair = dataset[0]["y"]
+    assert len(dataset) == 5 and pair.shape == (2, 8, 8, 8)
+    assert torch.equal(pair[1], pair[0] + 0.5)
+    again = dinv.models.Icecream.SubTomogramPairs(
+        halves, size=8, n_samples=5, rng=torch.Generator().manual_seed(1)
+    )
+    assert torch.equal(again[0]["y"], pair)
+    with pytest.raises(ValueError):
+        dinv.models.Icecream.SubTomogramPairs(halves[:, :1], size=8, n_samples=5)
+    with pytest.raises(ValueError):
+        dinv.models.Icecream.SubTomogramPairs(halves, size=10, n_samples=5)

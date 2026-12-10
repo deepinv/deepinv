@@ -17,7 +17,7 @@ class Icecream(Reconstructor):
     See the `original code <https://github.com/swing-research/Icecream>`_.
 
     The network is applied to each channel independently: a pair :math:`y=(y_1, y_2)` stacked along channels gives :math:`(f(y_1), f(y_2))`.
-    Use :meth:`reconstruct` for full tomograms.
+    Use :class:`Icecream.SubTomogramPairs <deepinv.models.Icecream.SubTomogramPairs>` to sample training pairs, and :meth:`reconstruct` for full tomograms.
 
     :param torch.nn.Module backbone: 3D network mapping volumes of shape `(B, 1, D, H, W)` to the same shape. Default: bias-free 3D :class:`deepinv.models.UNet` with `channels_per_scale` feature maps, as in the paper.
     :param list[int] channels_per_scale: feature maps of the default backbone. Default: `[64, 128, 256, 512]`.
@@ -35,6 +35,62 @@ class Icecream(Reconstructor):
         >>> model(y, physics).shape
         torch.Size([1, 2, 16, 16, 16])
     """
+
+    class SubTomogramPairs(torch.utils.data.Dataset):
+        r"""
+        Random pairs of sub-tomograms at the same location in two half tomograms, to train :class:`deepinv.models.Icecream`.
+
+        Each sample is a dictionary `{"y": v}`, with `v` of shape `(2, size, size, size)` the two sub-tomograms stacked along channels.
+        Locations are drawn uniformly at random at each call, so that the dataset can be as long as the number of training samples.
+
+        :param torch.Tensor tomograms: two half tomograms of shape `(2, D, H, W)` or `(1, 2, D, H, W)`, e.g. reconstructed from the even and odd tilts.
+        :param int size: side of the cubic sub-tomograms.
+        :param int n_samples: length of the dataset.
+        :param torch.Generator rng: random number generator for the locations. Default: generator seeded with 0.
+
+        |sep|
+
+        :Example:
+
+            >>> import torch
+            >>> import deepinv as dinv
+            >>> dataset = dinv.models.Icecream.SubTomogramPairs(torch.randn(2, 20, 24, 24), size=16, n_samples=10)
+            >>> len(dataset), dataset[0]["y"].shape
+            (10, torch.Size([2, 16, 16, 16]))
+        """
+
+        def __init__(
+            self,
+            tomograms: Tensor,
+            size: int,
+            n_samples: int,
+            rng: torch.Generator | None = None,
+        ):
+            if tomograms.dim() == 5 and tomograms.shape[0] == 1:
+                tomograms = tomograms[0]
+            if tomograms.dim() != 4 or tomograms.shape[0] != 2:
+                raise ValueError(
+                    f"tomograms must have shape (2, D, H, W) or (1, 2, D, H, W), got {tuple(tomograms.shape)}."
+                )
+            if size > min(tomograms.shape[1:]):
+                raise ValueError(
+                    f"size ({size}) must be at most the smallest tomogram dimension ({min(tomograms.shape[1:])})."
+                )
+            self.tomograms = tomograms
+            self.size = int(size)
+            self.n_samples = int(n_samples)
+            self.rng = torch.Generator().manual_seed(0) if rng is None else rng
+
+        def __len__(self) -> int:
+            return self.n_samples
+
+        def __getitem__(self, index: int) -> dict[str, Tensor]:
+            i, j, k = (
+                int(torch.randint(s - self.size + 1, (1,), generator=self.rng))
+                for s in self.tomograms.shape[1:]
+            )
+            n = self.size
+            return {"y": self.tomograms[:, i : i + n, j : j + n, k : k + n]}
 
     def __init__(
         self,

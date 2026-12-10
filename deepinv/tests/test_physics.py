@@ -3527,6 +3527,31 @@ def test_cryo_et_defocus_planes(device):
     assert not torch.allclose(y_planes, y_thin, atol=1e-5)
 
 
+def test_cryo_et_fft_padding(device):
+    D, H, W = 8, 32, 32
+    x = torch.zeros(1, 1, D, H, W, device=device)
+    x[0, 0, D // 2, H // 2, 1] = 1.0  # point close to the left border
+    common = dict(
+        img_size=(D, H, W),
+        angles=torch.tensor([0.0]),
+        pixel_size=4.0,
+        defocus=4.0,
+        dose_weighting=False,
+        ice_thickness=0.0,
+        device=device,
+    )
+    physics = dinv.physics.CryoET(**common)
+    pad = physics._fft_pad()
+    assert pad > 0
+    # reference: larger detector, cropped to the field of view
+    ref = dinv.physics.CryoET(detector_size=(H + 4 * pad, W + 4 * pad), **common).A(x)
+    ref = ref[..., 2 * pad : 2 * pad + H, 2 * pad : 2 * pad + W]
+    rel = lambda y: ((y - ref).norm() / ref.norm()).item()
+    # without padding, the CTF wraps around to the right border
+    assert rel(physics.A(x)) < 0.05
+    assert rel(dinv.physics.CryoET(fft_padding=False, **common).A(x)) > 0.1
+
+
 def test_cryo_et_fbp(device):
     D, H, W = 16, 24, 24
     zz, yy, xx = torch.meshgrid(

@@ -10,6 +10,7 @@ from deepinv.physics.forward import LinearPhysics, adjoint_function
 from deepinv.physics.functional.cryo_et import (
     ctf as ctf_fn,
     dose_filter,
+    electron_wavelength,
     tilt_acquisition_order,
     missing_wedge_mask,
     apply_fourier_mask,
@@ -51,7 +52,7 @@ class CryoET(LinearPhysics):
 
     .. note::
 
-        The CTF is applied in the Fourier domain with periodic boundary conditions; use `fft_padding` to reduce wrap-around effects. The memory of the backward pass grows with the number of tilts and the volume size.
+        The CTF is applied in the Fourier domain. By default (`fft_padding=True`), projections are zero-padded to avoid wrap-around artifacts at the borders. The memory of the backward pass grows with the number of tilts and the volume size.
 
     :param tuple[int, ...] img_size: volume size `(D, H, W)` or `(C, D, H, W)`.
     :param int, torch.Tensor, Iterable[float] angles: number of tilts uniformly spaced in `angle_range`, or tilt angles in degrees of shape `(N,)` or `(B, N)`.
@@ -89,7 +90,7 @@ class CryoET(LinearPhysics):
     :param torch.Tensor projection_displacement: local displacement field `(dy, dx)` in pixels of shape `(2, h, w)` (optionally with leading `N` or `(B, N)`), pull convention.
     :param float depth_step: sampling step along the rays in voxels.
     :param int depth_padding: extra samples added at both ends of each ray in voxels.
-    :param int fft_padding: zero-padding of the projections on each side before applying the CTF.
+    :param int, bool fft_padding: zero-padding in pixels of the projections on each side before applying the CTF and dose filter, avoiding wrap-around artifacts. If `True`, set to the CTF delocalization :math:`\lambda |\Delta f| k + C_s \lambda^3 k^3` at the Nyquist frequency :math:`k`, with :math:`\Delta f` the largest defocus. If `False` or `0`, no padding.
     :param bool normalize: if `True`, normalizes the operator to unit spectral norm.
     :param torch.device, str device: device of the operator.
     :param torch.dtype dtype: floating-point type of the parameters.
@@ -156,7 +157,7 @@ class CryoET(LinearPhysics):
         projection_displacement: torch.Tensor | None = None,
         depth_step: float = 1.0,
         depth_padding: int = 2,
-        fft_padding: int = 0,
+        fft_padding: int | bool = True,
         normalize: bool = False,
         device: torch.device | str = "cpu",
         dtype: torch.dtype = torch.float32,
@@ -188,7 +189,11 @@ class CryoET(LinearPhysics):
         self.inelastic_mean_free_path = float(inelastic_mean_free_path)
         self.depth_step = float(depth_step)
         self.depth_padding = int(depth_padding)
-        self.fft_padding = int(fft_padding)
+        if not isinstance(fft_padding, bool) and int(fft_padding) < 0:
+            raise ValueError("fft_padding must be a boolean or a non-negative integer.")
+        self.fft_padding = (
+            fft_padding if isinstance(fft_padding, bool) else int(fft_padding)
+        )
 
         tensor = lambda v: torch.as_tensor(v, dtype=dtype, device=device)
 
@@ -507,6 +512,30 @@ class CryoET(LinearPhysics):
             rows = [[c, -s, z], [s, c, z], [z, z, o]]
         return torch.stack([torch.stack(r, -1) for r in rows], -2)
 
+    def _fft_pad(self) -> int:
+        r"""
+        Zero-padding in pixels applied before the CTF and dose filter.
+
+        :return: (int) padding on each side of the projections.
+        """
+        if not isinstance(self.fft_padding, bool):
+            return self.fft_padding
+        if not (self.fft_padding and self.ctf):
+            return 0
+        defocus = self.defocus.detach().abs().max() + 0.5 * (
+            self.astigmatism.detach().abs().max()
+        )
+        if self.n_defocus_planes > 1:
+            D, _, W = self.volume_size
+            defocus = defocus + 0.5 * math.hypot(D, W) * self.pixel_size * 1e-4
+        lam = electron_wavelength(self.voltage)
+        k = 1 / (2 * self.pixel_size)
+        delocalization = (
+            lam * defocus.item() * 1e4 * k
+            + self.spherical_aberration * 1e7 * lam**3 * k**3
+        )
+        return math.ceil(delocalization / self.pixel_size)
+
     def _project_tilt(self, x: torch.Tensor, i: int):
         r"""
         Integrates the deformed volume along the rays of tilt `i` over `K` depth slabs.
@@ -651,7 +680,7 @@ class CryoET(LinearPhysics):
 
         dev, dt = planes.device, planes.dtype
         Hd, Wd = self.detector_size
-        pad = self.fft_padding
+        pad = self._fft_pad()
         Hp, Wp = Hd + 2 * pad, Wd + 2 * pad
         tp = lambda v: self._per_tilt(v.to(dt))[:, i]
 

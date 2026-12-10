@@ -11,8 +11,6 @@ See :ref:`sphx_glr_auto_examples_physics_demo_cryo_et.py` for the simulation of 
 
 # %%
 
-# sphinx_gallery_tags = ["Tomography", "Microscopy", "Self-supervised"]
-
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -27,11 +25,16 @@ physics_device = torch.device("cpu") if device.type == "mps" else device
 torch.manual_seed(0)
 
 # %%
-# Data
-# ----
+# Load and display real data
+# --------------------------
 #
-# The tilt series is stored as an MRC file: a 1024-byte header, containing the size and the data type, followed by an extended header and the data.
-# We read it with NumPy; general MRC files can be read with `mrcfile <https://mrcfile.readthedocs.io>`_.
+# The aligned tilt series is stored as an MRC file: a 1024-byte header, containing the size and the data type, followed by an extended header and the data.
+# The data is downloaded from the Hugging Face and is about 172 MB. The angles are stored in a text file. We read it with NumPy.
+# Tilts are stored as `(B, C, N, H, W)` with the tilt axis along `H`, as in :class:`deepinv.physics.CryoET`.
+#
+# The tilt series comes from EMPIAR-11830 :footcite:p:`kelley2024visual`, a large-scale *in situ* cryo-ET dataset of the unicellular green alga *Chlamydomonas reinhardtii*, a model organism for photosynthesis and cilia.
+# Frozen cells were thinned into lamellae by cryo-plasma focused ion beam (FIB) milling, so that the tomogram shows the native interior of a cell. The stacks of parallel membranes are likely chloroplast thylakoids, and the dense dots macromolecular complexes such as ribosomes.
+# The tilt series was recorded with a pixel size of 1.96 Å and binned by 4.
 
 repo = dict(repo_id="sada-group/CryoLithe-training-dataset", repo_type="dataset")
 name = "empiar-11830/tomo_001/{}_06022023_BrnoKrios_Arctis_xe_Position_70.{}"
@@ -42,46 +45,52 @@ header = np.fromfile(tilt_path, dtype=np.int32, count=256)
 nx, ny, nz, mode = header[:4]
 dtype = {0: np.int8, 1: np.int16, 2: np.float32, 6: np.uint16, 12: np.float16}[mode]
 data = np.fromfile(tilt_path, dtype=dtype, offset=1024 + header[23])
-tilts = torch.from_numpy(data.reshape(nz, ny, nx).astype(np.float32))
+tilts = torch.from_numpy(data.reshape(nz, ny, nx).astype(np.float32))[None, None]
 angles = torch.from_numpy(np.loadtxt(angles_path).astype(np.float32))
 pixel_size = 7.84  # Å
 
-# %%
-# Under the weak-phase approximation, tilt :math:`i` is :math:`I_i = s_i (1 + h_i * P_{\theta_i} x)`. We use the relative contrast :math:`I_i / \bar I_i - 1`, which removes the factors :math:`s_i` (hence `ice_thickness=0`).
-# We use a nominal defocus of 4 µm. At the pixel sizes below, the CTF is negative at all frequencies, so that phase flipping inverts the contrast, and radiation damage only affects frequencies above Nyquist, so we disable dose weighting.
-# Tilts are stored as `(N, H, W)` with the tilt axis along `H`, as in :class:`deepinv.physics.CryoET`.
-
-y_full = tilts / tilts.mean(dim=(-1, -2), keepdim=True) - 1
-i0 = int(torch.argmin(angles.abs()))
-dinv.utils.plot(
-    [y_full[None, None, i] for i in (0, i0, -1)],
-    titles=[f"{angles[i]:.0f}°" for i in (0, i0, -1)],
-    suptitle="Tilts (relative contrast)",
+# Display video of the tilt series
+dinv.utils.plot_videos(
+    tilts.cpu(),
+    time_dim=2,
+    titles=[f"tilt {angle:.0f}°" for angle in angles.cpu()],
+    figsize=(5, 5),
+    display=True,
 )
 
+# %%
+# Weighted backprojection
+# ------------------------
 
-def cryo_et(factor, angles):
-    r"""Operator for the tilt series binned by `factor`, with a volume of depth half the tilt width."""
-    return dinv.physics.CryoET(
-        img_size=(nx // (2 * factor), ny // factor, nx // factor),
-        angles=angles.to(physics_device),
-        pixel_size=pixel_size * factor,
+# Normalize the tilts by their mean, to remove the factors :math:`s_i` in the weak-phase approximation :math:`I_i = s_i (1 + h_i * P_{\theta_i} x)`.
+# We bin the tilts in order to reduce the computational cost and improve the signal-to-noise ratio.
+y_full = tilts / tilts.mean(dim=(-1, -2), keepdim=True) - 1
+
+bin_factor = 4
+y_bin = F.avg_pool3d(y_full, kernel_size=(1, bin_factor, bin_factor))
+
+
+def wbp(y, angles):
+    r"""WBP of a tilt series binned by `bin_factor`, in a volume of depth half the tilt width."""
+    physics = dinv.physics.CryoET(
+        img_size=(nx // (2 * bin_factor), ny // bin_factor, nx // bin_factor),
+        angles=angles,
+        pixel_size=pixel_size * bin_factor,
+        device=physics_device,
         defocus=4.0,
         dose_weighting=False,
         ice_thickness=0.0,
-        device=physics_device,
     )
+    return physics.fbp(y.to(physics_device))
 
 
-# %%
-# Weighted back-projection
-# ------------------------
-#
-# :meth:`deepinv.physics.CryoET.fbp` phase-flips the tilts, ramp-filters them perpendicularly to the tilt axis, weights them by their angular spacing and back-projects them.
-# We bin the tilts by 8 (pixel size 62.7 Å), giving a :math:`64 \times 128 \times 128` volume. The missing wedge elongates structures along the beam (`D`).
+x_wbp = wbp(y_bin, angles)
+dinv.utils.plot_ortho3D(
+    x_wbp,
+    titles=f"WBP (size {nx // (2 * bin_factor)} x {ny // bin_factor} x {nx // bin_factor})",
+    figsize=(5, 5),
+)
 
-x_wbp = cryo_et(8, angles).fbp(F.avg_pool2d(y_full, 8)[None, None].to(physics_device))
-dinv.utils.plot_ortho3D(x_wbp, titles="WBP (binned by 8)", figsize=(5, 5))
 
 # %%
 # Deep-learning reconstruction with CryoLithe
@@ -104,57 +113,62 @@ cryolithe = dinv.models.CryoLithe(
     dtype=torch.float16 if nn_device.type == "cuda" else torch.float32,
     device=nn_device,
 )
+
 roi = (slice(208, 304), slice(416, 608), slice(416, 608))
+# Reconstruct only the region of interest, to reduce the computational cost. The roi is define as a tuple of slices along the three axes, in the full-resolution volume.
 x_cryolithe = -cryolithe(
-    tilts[None, None].to(nn_device),
+    y_full.to(nn_device),
     angles=angles.to(nn_device),
     depth=nx // 2,
     roi=roi,
 ).to(device)
 
+dinv.utils.plot_ortho3D(
+    [
+        x_wbp[
+            :,
+            :,
+            roi[0].start // bin_factor : roi[0].stop // bin_factor,
+            roi[1].start // bin_factor : roi[1].stop // bin_factor,
+            roi[2].start // bin_factor : roi[2].stop // bin_factor,
+        ],
+        x_cryolithe,
+    ],
+    titles=[
+        f"WBP",
+        f"CryoLithe",
+    ],
+    figsize=(5, 5),
+    suptitle=f"Reconstructions at crop  [{roi[0].start}:{roi[0].stop}, {roi[1].start}:{roi[1].stop}, {roi[2].start}:{roi[2].stop}]",
+)
+
+
 # %%
 # Self-supervised reconstruction with Icecream
 # --------------------------------------------
 #
-# Icecream trains a 3D network :math:`f` on sub-tomograms of two tomograms :math:`y_i = Mx + n_i` with independent noise, with :math:`M` the :class:`missing-wedge operator <deepinv.physics.MissingWedge>`.
+# Icecream trains a 3D network :math:`f` on sub-tomograms of two tomograms :math:`y_i = Mx + n_i` reconstructed from independent halves of the dose, with :math:`M` the :class:`missing-wedge operator <deepinv.physics.MissingWedge>`.
 # The :class:`deepinv.loss.IcecreamLoss` combines a Noise2Noise term in the measured wedge, for denoising, and an equivariance term with :class:`cube symmetries <deepinv.transform.CubeSymmetry>`, which move reliable frequencies of the estimates into the missing wedge, where the network must recover them.
-# See the `original code <https://github.com/swing-research/Icecream>`_.
+# This is a rough approximation of the original method. See the `original code <https://github.com/swing-research/Icecream>`_.
 #
-# We reconstruct the even and odd tilts, binned by 4 (pixel size 31.4 Å), with the WBP, and standardize the two tomograms.
+# We split the tilt series along the angles into the even and odd tilts, which are two tilt series with independent noise covering the same angular range.
+# We reconstruct each half with the WBP, binned by `bin_factor` (pixel size 31.4 Å), and standardize the two tomograms.
 
-y4 = F.avg_pool2d(y_full, 4)[None, None].to(physics_device)
 standardize = lambda v: (v - v.mean()) / v.std()
+halves = (slice(0, None, 2), slice(1, None, 2))
 tomograms = torch.cat(
-    [
-        standardize(cryo_et(4, angles[s]).fbp(y4[:, :, s]))
-        for s in (slice(0, None, 2), slice(1, None, 2))
-    ],
-    dim=1,
+    [standardize(wbp(y_bin[:, :, s], angles[s])) for s in halves], dim=1
 ).to(device)
 
+dinv.utils.plot_ortho3D(
+    [tomograms[:, 0:1], tomograms[:, 1:2]],
+    titles=["WBP even tilts", "WBP odd tilts"],
+    figsize=(8, 5),
+)
+
 # %%
-# We train :class:`deepinv.models.Icecream` on random pairs of sub-tomograms at the same location in the two halves, stacked along channels.
+# We train :class:`deepinv.models.Icecream` on random pairs of sub-tomograms at the same location in the two halves, stacked along channels, sampled with :class:`deepinv.models.Icecream.SubTomogramPairs`.
 # The paper trains a larger network on :math:`72^3` sub-tomograms for 50,000 iterations. To keep this example short, we use a smaller network and few iterations. Increase them for better results.
-
-
-class SubTomogramPairs(torch.utils.data.Dataset):
-    r"""Random pairs of sub-tomograms at the same location in two half tomograms of shape `(2, D, H, W)`."""
-
-    def __init__(self, tomograms, size, n_samples):
-        self.tomograms, self.size, self.n_samples = tomograms, size, n_samples
-        self.generator = torch.Generator().manual_seed(0)
-
-    def __len__(self):
-        return self.n_samples
-
-    def __getitem__(self, index):
-        i, j, k = (
-            int(torch.randint(s - self.size + 1, (1,), generator=self.generator))
-            for s in self.tomograms.shape[1:]
-        )
-        n = self.size
-        return {"y": self.tomograms[:, i : i + n, j : j + n, k : k + n]}
-
 
 if device.type == "cuda":
     crop_size, channels, batch_size, n_iterations, lr = (
@@ -177,7 +191,9 @@ trainer = dinv.Trainer(
     physics=physics_mw,
     optimizer=torch.optim.Adam(model.parameters(), lr=lr),
     train_dataloader=torch.utils.data.DataLoader(
-        SubTomogramPairs(tomograms[0].cpu(), crop_size, n_iterations * batch_size),
+        dinv.models.Icecream.SubTomogramPairs(
+            tomograms.cpu(), crop_size, n_iterations * batch_size
+        ),
         batch_size=batch_size,
     ),
     losses=dinv.loss.IcecreamLoss(
@@ -201,39 +217,52 @@ dinv.utils.plot_ortho3D(
 )
 
 # %%
+# Comparison of all methods on the same patch
+# -------------------------------------------
+
+
+dinv.utils.plot_ortho3D(
+    [
+        x_wbp[
+            :,
+            :,
+            roi[0].start // bin_factor : roi[0].stop // bin_factor,
+            roi[1].start // bin_factor : roi[1].stop // bin_factor,
+            roi[2].start // bin_factor : roi[2].stop // bin_factor,
+        ],
+        x_cryolithe,
+        x_icecream[
+            :,
+            :,
+            roi[0].start // bin_factor : roi[0].stop // bin_factor,
+            roi[1].start // bin_factor : roi[1].stop // bin_factor,
+            roi[2].start // bin_factor : roi[2].stop // bin_factor,
+        ],
+    ],
+    titles=[
+        f"WBP",
+        f"CryoLithe",
+        f"Icecream ({n_iterations} iterations)",
+    ],
+    figsize=(5, 5),
+    suptitle=f"Reconstructions at crop  [{roi[0].start}:{roi[0].stop}, {roi[1].start}:{roi[1].stop}, {roi[2].start}:{roi[2].stop}]",
+)
+
+
+# %% Comparison of power spectra
 # The power spectrum in the :math:`(k_x, k_z)` plane, perpendicular to the tilt axis, shows the missing wedge of the WBP, outside the measured wedge (red), which Icecream starts filling.
 
 mask = dinv.physics.functional.missing_wedge_mask(
     x_avg.shape[-3:], angle_range=angle_range, spherical_support=False
 )
 fig, axs = plt.subplots(1, 2, figsize=(8, 2.6))
-for ax, vol, title in zip(axs, (x_avg, x_icecream), ("WBP", "Icecream")):
+for ax, vol, title in zip(axs, (x_avg, x_icecream), ("WBP", "Icecream"), strict=False):
     power = torch.fft.fftshift(torch.fft.fftn(vol[0, 0].float().cpu()).abs() ** 2)
     ax.imshow((power.mean(dim=1) + 1e-6).log(), cmap="gray", aspect="auto")
     ax.contour(torch.fft.fftshift(mask).mean(dim=1), levels=[0.5], colors="r")
     ax.set(title=title, xlabel="$k_x$", ylabel="$k_z$", xticks=[], yticks=[])
 plt.tight_layout()
 plt.show()
-
-# %%
-# Comparison
-# ----------
-#
-# We compare the three reconstructions in the region of interest, interpolated to the full resolution.
-
-volumes = [
-    F.interpolate(
-        vol[(..., *(slice(s.start // f, s.stop // f) for s in roi))].to(device),
-        scale_factor=f,
-        mode="trilinear",
-    )
-    for vol, f in ((x_wbp, 8), (x_icecream, 4))
-]
-dinv.utils.plot_ortho3D(
-    volumes + [x_cryolithe],
-    titles=["WBP (binned by 8)", "Icecream (binned by 4)", "CryoLithe"],
-    figsize=(12, 5),
-)
 
 # %%
 # :References:
