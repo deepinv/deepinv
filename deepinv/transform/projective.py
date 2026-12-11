@@ -151,7 +151,7 @@ def apply_homography(
 
         return warp_perspective(
             im,
-            torch.from_numpy(H_inverse)[None].to(im),
+            torch.from_numpy(H_inverse)[None].to(im).repeat(im.shape[0], 1, 1),
             dsize=im.shape[2:],
             mode=interpolation,
             padding_mode=padding,
