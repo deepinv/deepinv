@@ -17,17 +17,27 @@ New Features
 - Add :class:`deepinv.sampling.DDRMDataFidelity` and :class:`deepinv.sampling.DiffPIRDataFidelity` noisy data-fidelity terms, accept the DiffPIR noise parameter :math:`\zeta` as a float ``variance`` in :class:`deepinv.sampling.AncestralSolver`, and refactor :class:`deepinv.sampling.DDRM` and :class:`deepinv.sampling.DiffPIR` on top of :class:`deepinv.sampling.PosteriorDiffusion` and the SDE solvers, with a new example ``demo_diffusion_samplers.py`` that replaces the DPS, DiffPIR and DDRM examples (:gh:`1479` by `Minh Hai Nguyen`_)
 - Add the ``sigma_t`` argument to :class:`deepinv.sampling.VariancePreservingDiffusion` and :class:`deepinv.sampling.VarianceExplodingDiffusion` for a custom noise level, and accept an SDE instance as the ``schedule`` of :class:`deepinv.sampling.DPS`, :class:`deepinv.sampling.DiffPIR` and :class:`deepinv.sampling.DDRM` (:gh:`1479` by `Minh Hai Nguyen`_)
 - Add :class:`deepinv.models.BM4D` for volumetric image denoising (:gh:`1203` by `Kaibo Tang`_)
+- Add the `norm` parameter to :class:`deepinv.models.DnCNN` for optional batch or instance normalization (:gh:`1346` by `Alex Chudasama`_).
+- Add :func:`deepinv.optim.linear.lsmr`, the LSMR iterative solver for least-squares problems (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add dtype attribute to :class:`deepinv.utils.TensorList` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add stagnation tolerance to all linear solvers, default via precision-type (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add :class:`deepinv.utils.TensorList` support to :func:`deepinv.optim.linear.conjugate_gradient` and :func:`deepinv.optim.linear.lsqr` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 
 Changed
 ^^^^^^^
+- Reorganize the landing page, and advertise research works using DeepInverse (:gh:`1412` by `Thibaut Modrzyk`_)
 - (Breaking) Deprecate the ``etab`` argument of :class:`deepinv.sampling.DDRM` and the ``lambda_`` argument of :class:`deepinv.sampling.DiffPIR`, both replaced by ``weight``, (:gh:`1479` by `Minh Hai Nguyen`_)
 - (Breaking) Deprecate the ``sigmas`` argument of :class:`deepinv.sampling.DDRM`, which is now ignored: use ``num_steps`` instead (``num_steps=n`` matches ``sigmas=numpy.linspace(1, 0, n)`` with the default ``schedule`` and ``solver``), or a solver instance for custom time steps (:gh:`1479` by `Minh Hai Nguyen`_)
 - (Breaking) :class:`deepinv.sampling.DiffPIR` and :class:`deepinv.sampling.DDRM` now start from the distribution of the SDE at the first time step: the ``x_init`` argument of their ``forward`` is the noisy initial state of the diffusion, no longer an initial image in :math:`[0, 1]` (:gh:`1479` by `Minh Hai Nguyen`_)
 - (Breaking) The arguments of :class:`deepinv.sampling.DDRM` after ``sigmas``, and the ``device`` argument of :class:`deepinv.sampling.DiffPIR`, must now be passed by keyword. The attributes ``DDRM.sigmas``, ``DDRM.etab``, ``DiffPIR.lambda_`` and ``DiffPIR.seq`` are removed, and ``DiffPIR.data_fidelity`` is now a :class:`deepinv.sampling.DiffPIRDataFidelity` wrapping the given data-fidelity term (:gh:`1479` by `Minh Hai Nguyen`_)
+- (Breaking) :class:`deepinv.models.MoDL` now applies the denoiser before the data consistency step, as done in the original work. Set ``apply_denoiser_first=False`` to get the behavior from previous deepinv versions (:gh:`1530` by `Vicky De Ridder`_)
 - Deprecate the ``model`` argument of :class:`deepinv.sampling.DiffPIR`, replaced by ``denoiser``, and passing ``seed`` as the third positional argument of the ``forward`` of :class:`deepinv.sampling.DDRM` and :class:`deepinv.sampling.DiffPIR`, use ``seed=`` instead (:gh:`1479` by `Samuel Hurault`_)
 - Test-time padding of :class:`deepinv.models.Restormer` and :class:`deepinv.models.PromptIR` now use reflection, :func:`deepinv.models.utils.test_pad` now accepts a ``padding_mode`` argument (:gh:`1481` by `Vicky De Ridder`_)
 - Update Python version to 3.11 (:gh:`1187` by `Andrew Wang`_)
 - Clarify :class:`deepinv.models.DRUNet` pretrained docs: ``pretrained='download'`` loads DeepInverse fine-tuned checkpoints, while original DPIR weights must be passed as a local file path (no special string) (:gh:`899` by `Syed Hasnain`_)
+- Unify the residual-based convergence criterion across linear solvers (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Make :func:`deepinv.optim.linear.lsqr` condition limit and the :func:`deepinv.optim.linear.conjugate_gradient` numerical-stability constant ``eps`` precision-dependent rather than fixed (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Reduce redundant operator applications and temporary allocations in :func:`deepinv.optim.linear.least_squares`, :func:`deepinv.optim.linear.lsqr` and :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 
 Fixed
 ^^^^^
@@ -41,7 +51,9 @@ Fixed
 - Fix the pinhole of :class:`deepinv.physics.generator.ConfocalBlurGenerator3D`, now sampled on the pixel grid with the right radius (:gh:`1501` by `Florian Sarron`_)
 - Fix the differentiability of :class:`deepinv.physics.generator.DiffractionBlurGenerator3D` and :class:`deepinv.physics.generator.ConfocalBlurGenerator3D` (:gh:`1501` by `Florian Sarron`_)
 - Compute per-sample statistics in :class:`deepinv.loss.metric.Metric` when ``norm_inputs="standardize"``, instead of statistics over the whole batch (:gh:`1317` by `digvijaysing`_)
-
+- Fix :func:`deepinv.optim.linear.least_squares` silently ignoring the regularization ``gamma`` and prior ``z`` for square operators (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Fix ``tol`` getting set to 0 when ``b=0`` in :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Fix zero-initialisation in :func:`deepinv.optim.linear.lsqr` when ``x0`` is a scalar (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 
 
 v0.4.3
@@ -778,6 +790,7 @@ Changed
 .. _Victor Sechaud: https://github.com/vsechaud
 .. _Keying Guo: https://github.com/g-keying
 .. _Sebastian Neumayer: https://www.tu-chemnitz.de/mathematik/invimg/index.en.php
+.. _Maurice Steinberg: https://github.com/msteinberg02
 .. _Romain Vo: https://github.com/romainvo
 .. _Quentin Barthélemy: https://github.com/qbarthelemy
 .. _Louise Friot Giroux: https://github.com/Louisefg
@@ -812,3 +825,4 @@ Changed
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
 .. _Syed Hasnain: https://github.com/hasnaaain
+.. _Alex Chudasama: https://github.com/AlexStillAlex
