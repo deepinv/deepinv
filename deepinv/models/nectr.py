@@ -276,8 +276,6 @@ class NECTR(NECTR_Base):
     non-negative pairwise weights over a search window, and the output is the weighted average of the input pixels.
 
     :param torch.device, str device: device to run the model on.
-    :param str model_type: ``"concat"`` concatenates the features of the pixel pair before :math:`N_\theta`.
-        ``"rbf"`` only builds the feature extractor.
     :param int residual_depth: number of residual blocks in the feature extractor.
     :param int proj_depth: number of pointwise projection layers in :math:`N_\theta`, each halving the channels.
     :param int latent_dim: number of channels of the latent features.
@@ -309,7 +307,6 @@ class NECTR(NECTR_Base):
     def __init__(
         self,
         device: torch.device | str | None = None,
-        model_type: str = "concat",
         residual_depth: int = 3,
         proj_depth: int = 3,
         latent_dim: int = 128,
@@ -324,7 +321,6 @@ class NECTR(NECTR_Base):
         super(NECTR, self).__init__(
             agg_type, device, blind, reference, window_rad, in_channel
         )
-        self.model_type = model_type
 
         self.residual_depth = residual_depth
         self.proj_depth = proj_depth
@@ -369,11 +365,8 @@ class NECTR(NECTR_Base):
             [nn.LayerNorm(self.latent_dim) for _ in range(self.residual_depth)]
         )
 
-        if self.model_type == "rbf":
-            return
-
         self.proj = nn.ModuleList([])
-        in_dim = 2 * latent_dim if self.model_type == "concat" else latent_dim
+        in_dim = 2 * latent_dim
         for i in range(proj_depth):
             self.proj.append(
                 nn.ModuleList(
@@ -419,8 +412,7 @@ class NECTR(NECTR_Base):
         :param torch.Tensor x_s: the same features shifted by one offset of the search window.
         :return: (:class:`torch.Tensor`) non-negative weights of shape ``(B, in_channel, H, W)``.
         """
-        if self.model_type == "concat":
-            x = torch.cat((x, x_s), dim=1)
+        x = torch.cat((x, x_s), dim=1)
 
         for conv, norm, act in self.proj:
             x = conv(x)
@@ -448,7 +440,6 @@ class NECTRUNet(NECTR_Base):
     :class:`deepinv.models.UNet` applied to the pair of guide images.
 
     :param torch.device, str device: device to run the model on.
-    :param str model_type: only ``"concat"`` is supported.
     :param int in_channel: number of channels of the input image.
     :param int scales: number of scales of the U-Net. The image size must be divisible by ``2 ** (scales - 1)``.
     :param int window_rad: radius of the non-local search window.
