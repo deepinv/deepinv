@@ -284,6 +284,12 @@ Research works using DeepInverse
 
                 *Astronomy & Astrophysics*, 2026
 
+                .. button-link:: https://github.com/hubert-leterme/weaklensing_uq
+                    :color: secondary
+                    :outline:
+
+                    :octicon:`mark-github` Code on GitHub
+
     .. container:: carousel-item
 
         .. grid:: 1 1 2 2
@@ -344,6 +350,12 @@ Research works using DeepInverse
 
                 *ICLR*, 2025
 
+                .. button-link:: https://github.com/annegnx/PnP-Flow
+                    :color: secondary
+                    :outline:
+
+                    :octicon:`mark-github` Code on GitHub
+
 .. raw:: html
 
     <button class="carousel-control-prev" type="button" data-bs-target="#research-showcase" data-bs-slide="prev">
@@ -360,6 +372,15 @@ Research works using DeepInverse
         new bootstrap.Carousel("#research-showcase", {interval: false});
     });
     </script>
+
+.. container:: sd-mt-3
+
+    .. button-link:: https://scholar.google.com/scholar?hl=en&as_sdt=2005&sciodt=0,5&cites=2339544645882267464,1679399233449144578&scipsc=&q=&scisbd=1
+        :color: secondary
+        :outline:
+        :align: center
+
+        See more papers using DeepInverse
 
 .. rst-class:: sd-mt-4
 
