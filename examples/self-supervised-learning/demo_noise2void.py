@@ -20,7 +20,7 @@ import deepinv as dinv
 import torch
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
-from deepinv.models.utils import get_weights_url
+from deepinv.models.utils import get_weights_url, load_state_dict_from_url
 
 device = dinv.utils.get_device()
 torch.manual_seed(0)
@@ -121,7 +121,7 @@ for name, (x, physics) in datasets.items():
 
     if not train_from_scratch:
         file_name = f"demo_noise2void_{name.split()[0]}.pth"
-        ckpt = torch.hub.load_state_dict_from_url(
+        ckpt = load_state_dict_from_url(
             get_weights_url(model_name="demo", file_name=file_name),
             map_location=device,
         )
