@@ -169,3 +169,8 @@ Click on the model name to learn more about the type of model and use `pretraine
      - Reconstructor
      - Weights from `Pourya et al. <https://arxiv.org/abs/2502.04079>`_ trained on grayscale and color denoising.
        Pretrained weights from `DEAL github repository <https://github.com/mehrsapo/DEAL/tree/main>`_.
+   * - :class:`deepinv.models.LPN`
+     - Denoiser
+     - Weights from `Hertrich et al. <https://github.com/johertrich/LearnedRegularizers/tree/a0ad372f063df2dd6aa8a5487904e7ab6d20a785/weights>`_
+       trained on 64x64 patches with Gaussian noise standard deviation 0.1,
+       ``pretrained="bsd"`` for BSD natural images and ``pretrained="ct"`` for LoDoPaB CT.
