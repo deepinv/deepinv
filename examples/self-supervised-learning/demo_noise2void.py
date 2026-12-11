@@ -20,6 +20,7 @@ import deepinv as dinv
 import torch
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
+from deepinv.models.utils import get_weights_url, load_state_dict_from_url
 
 device = dinv.utils.get_device()
 torch.manual_seed(0)
@@ -88,7 +89,8 @@ for name, (x, _) in datasets.items():
 # masking the input pixels and of exposing the mask back to the loss. We fit a small U-Net from
 # scratch on each image.
 
-ITERS = 10000 if str(device) != "cpu" else 100
+train_from_scratch = False
+ITERS = 10_000 if train_from_scratch else 100
 results = {}
 for name, (x, physics) in datasets.items():
     torch.manual_seed(0)
@@ -115,9 +117,19 @@ for name, (x, physics) in datasets.items():
     model = trainer.train()
 
     model.eval()
+    losses = trainer.loss_history[loss.__class__.__name__]
+
+    if not train_from_scratch:
+        file_name = f"demo_noise2void_{name.split()[0]}.pth"
+        ckpt = load_state_dict_from_url(
+            get_weights_url(model_name="demo", file_name=file_name),
+            map_location=device,
+        )
+        model.model.load_state_dict(ckpt["state_dict"])
+        losses = ckpt["losses"]
+
     with torch.no_grad():
         x_hat = model(y, physics)
-    losses = trainer.loss_history[loss.__class__.__name__]
 
     results[name] = {"x": x, "y": y, "x_hat": x_hat, "losses": losses}
     print(
@@ -164,9 +176,9 @@ dinv.utils.plot(
 # :math:`\sigma\sqrt{\pi/2} \approx 0.094`. Noise2Void therefore reproduces this offset
 # instead of removing it.
 
-for name in ["CT", "MRI mag"]:
+for name in ["CT", "MRI (magnitude)"]:
     means = [f"{results[name][k][..., :3, :].mean().item():.3f}" for k in cols]
-    print(f"{name:8s} bkg mean ({', '.join(labels)}) = {', '.join(means)}")
+    print(f"{name:16s} bkg mean ({', '.join(labels)}) = {', '.join(means)}")
 
 # %%
 # Loss curves
