@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING
 
+import inspect
 import torch
 from torch import Tensor
 from deepinv.loss.loss import Loss
@@ -38,6 +39,13 @@ class SupLoss(Loss):
         super().__init__()
         self._name = "supervised"
         self.metric = metric
+        # Whether extra kwargs (e.g. mask from the dataset batch) can be forwarded to the
+        # metric: true for deepinv Metric/Loss classes or any callable accepting **kwargs.
+        f = metric.forward if isinstance(metric, torch.nn.Module) else metric
+        self._metric_accepts_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in inspect.signature(f).parameters.values()
+        )
 
     def forward(self, x_net: Tensor, x: Tensor, **kwargs) -> Tensor:
         r"""
@@ -45,8 +53,13 @@ class SupLoss(Loss):
 
         :param torch.Tensor x_net: Reconstructed image :math:\inverse{y}.
         :param torch.Tensor x: Target (ground-truth) image.
+        :param kwargs: additional batch data (e.g. ``mask``) forwarded to the metric if it
+            accepts keyword arguments (e.g. a :class:`deepinv.loss.metric.Metric` or a
+            :class:`deepinv.loss.Loss`).
         :return: (:class:`torch.Tensor`) loss.
         """
+        if self._metric_accepts_kwargs:
+            return self.metric(x_net, x, **kwargs)
         return self.metric(x_net, x)
 
 
@@ -101,6 +114,8 @@ class ReducedResolutionLoss(SupLoss):
         :return: (:class:`torch.Tensor`) loss.
         """
         try:
+            if self._metric_accepts_kwargs:
+                return self.metric(x_net, y, **kwargs)
             return self.metric(x_net, y)
         except BaseException as e:
             raise RuntimeError(

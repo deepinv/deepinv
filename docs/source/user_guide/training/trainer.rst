@@ -89,7 +89,8 @@ In this case, to update the :class:`deepinv.physics.Physics` parameters accordin
     class CustomTrainer(Trainer):
         def get_samples_offline(self, iterators, g):
             # Suppose your dataset returns per-sample masks, e.g. in MRI
-            x, y, mask = next(iterators[g])
+            data = batch_as_dict(next(iterators[g]))
+            x, y, mask = data["x"], data["y"], data["mask"]
 
             # Suppose physics has class params such as DecomposablePhysics or MRI
             physics = self.physics[g]
@@ -97,4 +98,4 @@ In this case, to update the :class:`deepinv.physics.Physics` parameters accordin
             # Update physics parameters deterministically (i.e. not using a random generator)
             physics.update(mask=mask.to(self.device))
 
-            return x.to(self.device), y.to(self.device), physics
+            return {"x": x.to(self.device), "y": y.to(self.device), "physics": physics, "mask": mask.to(self.device)}
