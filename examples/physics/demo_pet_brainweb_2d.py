@@ -205,8 +205,17 @@ rdp = dinv.optim.RDP(gamma=4.0)
 lambda_reg = 0.008
 nrmse = dinv.metric.NRMSE()
 
-anatomical_prior = dinv.optim.AnatomicalPrior(t1, mode="bowsher", n_neighbors=4)
-lambda_anat = 0.05
+
+def logcosh(d):
+    # overflow-safe log(cosh(d)); plain cosh overflows for |d| > ~88
+    a = d.abs()
+    return a + F.softplus(-2 * a) - math.log(2)
+
+
+anatomical_prior = dinv.optim.AnatomicalPrior(
+    t1, mode="bowsher", n_neighbors=4, phi=logcosh
+)
+lambda_anat = 0.1
 
 
 def make_penalized_nll(prior, lam):
@@ -318,6 +327,7 @@ bsrem_anat = dinv.optim.BSREM(
 x_bsrem_anat, metrics_bsrem_anat = bsrem_anat(
     y, physics, init=initialization, compute_metrics=True
 )
+assert torch.isfinite(x_bsrem_anat).all(), "BSREM-Anatomical diverged"
 nrmse_bsrem_anat = nrmse(x_bsrem_anat, x).item()
 
 x_osem_early = osem_early(y, physics, init=initialization)
@@ -453,9 +463,28 @@ fig.tight_layout()
 # %%
 # Reconstruction objectives along the iterates
 # ---------------------------------------------
-
 fig, axes = plt.subplots(1, 4, figsize=(20, 5))
-# axes[0] (OSEM) and axes[1] (BSREM-RDP) unchanged
+axes[0].plot(
+    range(1, len(metrics_osem["poisson_nll"][0]) + 1),
+    metrics_osem["poisson_nll"][0],
+    label="OSEM",
+    color=method_colors["OSEM"],
+    marker=method_markers["OSEM"],
+)
+axes[0].set_title("OSEM")
+axes[0].set_xlabel("Epoch")
+axes[0].set_ylabel("Poisson NLL")
+
+axes[1].plot(
+    range(1, len(metrics_bsrem["penalized_poisson_nll"][0]) + 1),
+    metrics_bsrem["penalized_poisson_nll"][0],
+    label="BSREM-RDP",
+    color=method_colors["BSREM-RDP"],
+    marker=method_markers["BSREM-RDP"],
+)
+axes[1].set_title("BSREM-RDP")
+axes[1].set_xlabel("Epoch")
+axes[1].set_ylabel("Poisson NLL + $\\lambda$ RDP")
 
 axes[2].plot(
     range(1, len(metrics_bsrem_anat["penalized_poisson_nll"][0]) + 1),
@@ -468,7 +497,7 @@ axes[2].set_title("BSREM-Anatomical")
 axes[2].set_xlabel("Epoch")
 axes[2].set_ylabel("Poisson NLL + $\\lambda$ Anat.")
 
-axes[3].plot(  # was axes[2]
+axes[3].plot(
     range(1, len(metrics_gd["least_squares"][0]) + 1),
     metrics_gd["least_squares"][0],
     label="GD-L2",

@@ -754,8 +754,6 @@ def test_priors_algo(pnp_algo, prior_name, imsize, dummy_dataset, device):
         1, keepdim=True
     )  # (1,1,H,W), broadcasts over channels
     prior = get_prior(prior_name, device=device, anatomical=anatomical)
-    # here the prior model is common for all iterations
-    # prior = get_prior(prior_name, device=device)
     if prior_name == "ZeroPrior" and pnp_algo == "FISTA":
         max_iter = 4000
     if "TV" in prior_name or prior_name == "AnatomicalPrior":
@@ -1738,3 +1736,22 @@ def test_sirt(device):
 
         assert sirt.has_converged
         assert x_sirt is not None
+
+
+def test_anatomical_prior_weights(device):
+    # the prior does not penalize edges aligned with the anatomical image
+    a = torch.ones((1, 1, 12, 12), device=device)
+    a[..., 6:] = 5.0
+    aware = dinv.optim.AnatomicalPrior(a, mode="gaussian", sigma=0.05)
+    flat = dinv.optim.AnatomicalPrior(a, mode="gaussian", sigma=1e3)
+    assert aware(a) < 1e-3 * flat(a)
+
+    # bounded potential stays finite on large amplitudes
+    x = 1e4 * torch.rand_like(a)
+    bounded = dinv.optim.AnatomicalPrior(
+        a, phi=lambda d: d.abs() + torch.nn.functional.softplus(-2 * d.abs())
+    )
+    assert torch.isfinite(bounded(x)).all()
+
+    with pytest.raises(ValueError):
+        dinv.optim.AnatomicalPrior(a, mode="unknown")
