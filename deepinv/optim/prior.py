@@ -686,6 +686,9 @@ class AnatomicalPrior(Prior):
     r"""
     Anatomically weighted smoothness prior.
 
+    This prior uses a co-registered anatomical image (e.g. an MRI) to guide the reconstruction of an emission tomography
+    image :footcite:p:`bowsherUtilizingMRIInformation2004`:
+
     .. math::
 
         \reg{x} = \frac{1}{2} \sum_j \sum_{k \in \mathcal{N}_j} w_{jk}\, \phi(x_j - x_k),
@@ -710,6 +713,13 @@ class AnatomicalPrior(Prior):
 
         The default stepsize of the inner solver of :meth:`prox` relies on a Lipschitz bound that is
         only valid for the default quadratic ``phi``. For a custom ``phi``, pass ``stepsize_inter``.
+
+    .. warning::
+
+        The gradient of the default quadratic ``phi`` grows with the amplitude of the image. On images with a large
+        dynamic range (e.g. PET activity maps), it can make multiplicative algorithms such as
+        :class:`deepinv.optim.BSREM` diverge. A potential with bounded gradient, such as
+        :math:`\phi(d)=\log\cosh(d)`, makes the regularization weight independent of the image scale.
 
     :param torch.Tensor anatomical: anatomical image of shape ``(H, W)``, ``(1, H, W)`` or ``(1, 1, H, W)``.
     :param str mode: ``"bowsher"`` or ``"gaussian"``.

@@ -7,13 +7,6 @@ This example reconstructs a 2D slice from the BrainWeb `<https://github.com/casp
 The slice contains five hot lesions, we simulate a sinogram with :class:`deepinv.physics.PET`
 and we compare standard PET reconstruction algorithms with methods that support penalized objective functions.
 
-OSEM and BSREM minimize the Poisson negative log-likelihood
-
-.. math::
-
-    f(x) = \mathbf{1}^T(Ax+b) - y^T\log(Ax+b),
-
-and BSREM additionally uses the Relative Difference Prior (RDP) :class:`deepinv.optim.RDP` as :math:`\regname` in :math:`f(x)+\lambda\reg{x}`.
 RDP favors sharp transitions in reconstructed images, and adapts to the local signal level, which is particularly useful for emission tomography where the dynamic can be large.
 We also demonstrate general-purpose gradient descent with a least-squares objective.
 
@@ -30,7 +23,7 @@ import parallelproj
 import torch
 from array_api_compat import torch as torch_compat
 from torch.utils.data import DataLoader
-
+import math
 import deepinv as dinv
 from deepinv.datasets import BrainWebPET
 from deepinv.physics import PET
@@ -209,7 +202,7 @@ nrmse = dinv.metric.NRMSE()
 def logcosh(d):
     # overflow-safe log(cosh(d)); plain cosh overflows for |d| > ~88
     a = d.abs()
-    return a + F.softplus(-2 * a) - math.log(2)
+    return a + torch.nn.functional.softplus(-2 * a) - math.log(2)
 
 
 anatomical_prior = dinv.optim.AnatomicalPrior(
