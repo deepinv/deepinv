@@ -1,6 +1,5 @@
 from __future__ import annotations
 import torch
-from torchvision.datasets.utils import download_and_extract_archive
 from PIL import Image
 
 from urllib.parse import urlparse
@@ -10,7 +9,7 @@ from types import MappingProxyType
 from pathlib import Path
 
 from deepinv.datasets.base import ImageDataset
-from .utils import resolve_root
+from .utils import resolve_root, download_archive, calculate_md5, extract_zipfile
 
 
 def url_basename(url: str) -> str:
@@ -162,14 +161,31 @@ class Kohler(ImageDataset):
             archive_name = url_basename(url)
             checksum = cls._archive_checksums[archive_name]
 
-            # Download the archive and verify its integrity
-            download_and_extract_archive(
+            # Download the archive
+            archive_path = root / archive_name
+            download_archive(
                 url,
-                root,
-                filename=archive_name,
-                md5=checksum,
-                remove_finished=remove_finished,
+                save_path=archive_path,
             )
+
+            # Verify the integrity of the archive using its md5 checksum
+            actual = calculate_md5(archive_path)
+            if actual != checksum:
+                # Remove the corrupted file to avoid it being skipped as
+                # "already downloaded" on retry
+                archive_path.unlink()
+                raise ValueError(
+                    f"Verification of {archive_name} failed: unexpected md5 checksum "
+                    f"(expected {checksum}, got {actual}). "
+                    "The corrupted file was removed, please retry the download."
+                )
+
+            # Extract the archive into the dataset root
+            extract_zipfile(archive_path, root)
+
+            # Delete the archive if requested
+            if remove_finished:
+                archive_path.unlink()
 
     def __len__(self) -> int:
         return 48
