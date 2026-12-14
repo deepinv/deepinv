@@ -999,7 +999,7 @@ def test_load_Flickr2kHR_dataset(download_flickr2khr, use_dict_output):
                 transform=totensor,
                 use_dict_output=use_dict_output,
             ),
-            length=100,
+            length=2650,
             dtype=dtype,
             allow_non_tensor=not totensor,
         )
