@@ -977,7 +977,7 @@ def download_flickr2khr(tmp_path_factory):
                 Path,
                 "glob",
                 side_effect=lambda p: (
-                    [] if p[-3:] != "png" else [f"{i}_HR.png" for i in range(1, 101)]
+                    [] if p[-3:] != "png" else [f"{i}_HR.png" for i in range(1, 2651)]
                 ),
             ),  # Only patch globbing pngs
             patch.object(PIL.Image, "open", return_value=get_dummy_pil_png_image()),
