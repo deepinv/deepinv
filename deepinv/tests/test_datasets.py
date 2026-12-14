@@ -16,7 +16,7 @@ from deepinv.loss import Metric
 import numpy as np
 import h5py
 from importlib.util import find_spec
-
+import re
 import deepinv as dinv
 from deepinv.datasets import (
     BrainWebPET,
@@ -1383,8 +1383,9 @@ def test_Levin2009_ordering():
     """Check that `ordering` only changes the enumeration order."""
 
     def fake_load_mat(path):
-        stem = os.path.basename(path)  # imXX_flitYY.mat
-        image_id, kernel_id = int(stem[2:4]), int(stem[10:12])
+        image_id, kernel_id = map(
+            int, re.search(r"im(\d+)_flit(\d+)\.mat", os.path.basename(path)).groups()
+        )
         return {
             "x": np.full((8, 8), image_id),
             "y": np.full((8, 8), image_id),
