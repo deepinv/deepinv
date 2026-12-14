@@ -29,8 +29,10 @@ class DRUNet(Denoiser):
 
     The network takes into account the noise level of the input image, which is encoded as an additional input channel.
 
-    A pretrained network for (in_channels=out_channels=1 or in_channels=out_channels=3)
-    can be downloaded via setting ``pretrained='download'``.
+    If you set ``pretrained='download'`` (for 1 or 3 channels), DRUNet downloads
+    DeepInverse fine-tuned weights: ``drunet_deepinv_color_finetune_22k.pth`` for color
+    and ``drunet_deepinv_gray_finetune_26k.pth`` for grayscale. These are not the original
+    DPIR weights.
 
     .. tip:: This model can handle non-uniform `sigma` maps, which can be of size `(batch_size, 1, height, width)`.
 
@@ -43,11 +45,17 @@ class DRUNet(Denoiser):
         "strideconv" for convolution with stride 2.
     :param str upsample_mode: Upsampling mode, "convtranspose" for convolution transpose, "pixelshuffle" for pixel
         shuffling, and "upconv" for nearest neighbour upsampling with additional convolution. "pixelshuffle" is not implemented for 3D.
-    :param str, None pretrained: use a pretrained network. If ``pretrained=None``, the weights will be initialized at random
-        using Pytorch's default initialization. If ``pretrained='download'``, the weights will be downloaded from an
-        online repository (only available for the default architecture with 3 or 1 input/output channels). When building a 3D network, it is possible to initialize with 2D pretrained weights by using ``pretrained='download_2d'``, which provides a good starting point for fine-tuning.
-        Finally, ``pretrained`` can also be set as a path to the user's own pretrained weights.
-        See :ref:`pretrained-weights <pretrained-weights>` for more details.
+    :param str, None pretrained: use pretrained weights. If ``pretrained=None``, weights are
+        randomly initialized with PyTorch defaults. If ``pretrained='download'``, weights are
+        downloaded from an online repository (default architecture with 1 or 3 input/output
+        channels only). These are DeepInverse fine-tuned weights, not the original DPIR
+        weights. To use DPIR weights, download the checkpoint from the authors'
+        `model zoo <https://github.com/cszn/DPIR/tree/master/model_zoo>`_ (or from
+        :ref:`pretrained-weights <pretrained-weights>`) and pass its local file path as
+        ``pretrained``. There is no special string value for DPIR. For 3D networks, use
+        ``pretrained='download_2d'`` to initialize from 2D weights, which is a good starting
+        point for fine-tuning. ``pretrained`` can also be any path to user-provided weights.
+        See :ref:`pretrained-weights <pretrained-weights>` for details.
     :param bool pretrained_2d_isotropic: when loading 2D pretrained weights into a 3D network, whether to initialize the 3D kernels isotropically. By default the weights are loaded axially, i.e., by initializing the central slice of the 3D kernels with the 2D weights.
     :param torch.device, str device: Device to put the model on.
     :param str, int dim: Whether to build 2D or 3D network (if str, can be "2", "2d", "3D", etc.)
