@@ -1,0 +1,57 @@
+name: Paper showcase
+description: Suggest a research paper using DeepInverse for the showcase.
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing your research! Please provide the details below so we can feature your work in the DeepInverse showcase.
+  - type: input
+    id: paper_title
+    attributes:
+      label: Paper title
+      description: The full title of your paper.
+    validations:
+      required: true
+  - type: input
+    id: authors
+    attributes:
+      label: Authors
+      description: The authors of your paper.
+    validations:
+      required: true
+  - type: input
+    id: venue_year
+    attributes:
+      label: Venue and year
+      description: Conference, journal, or preprint server, and publication year.
+    validations:
+      required: true
+  - type: input
+    id: paper_url
+    attributes:
+      label: Paper URL
+      description: A link to the paper, such as a DOI or preprint URL.
+    validations:
+      required: true
+  - type: input
+    id: code_url
+    attributes:
+      label: Code URL (optional)
+      description: A link to the code for your paper, if available.
+    validations:
+      required: false
+  - type: textarea
+    id: deepinv_usage
+    attributes:
+      label: How did you use DeepInverse?
+      description: Briefly describe how DeepInverse was used in your research.
+    validations:
+      required: false
+  - type: textarea
+    id: showcase_image
+    attributes:
+      label: Showcase image (optional)
+      description: Attach an image or share a link to illustrate your work in the showcase.
+    validations:
+      required: false
