@@ -1288,7 +1288,7 @@ def download_Kohler(tmp_path_factory):
             yield "/dummy"
 
 
-@pytest.mark.parametrize("frames", ["middle", "first", "last", "all", 0, -1])
+@pytest.mark.parametrize("frames", ["middle", "first", "last", "all", 1, 198])
 @pytest.mark.parametrize("ordering", ["printout_first", "trajectory_first"])
 @pytest.mark.parametrize("use_dict_output", [False], indirect=True)
 def test_load_Kohler_dataset(download_Kohler, frames, ordering, use_dict_output):

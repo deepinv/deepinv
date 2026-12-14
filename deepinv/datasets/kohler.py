@@ -195,8 +195,8 @@ class Kohler(ImageDataset):
             printout_index = index // 12 + 1
             trajectory_index = index % 12 + 1
         elif self.ordering == "trajectory_first":
-            printout_index = index % 12 + 1
-            trajectory_index = index // 12 + 1
+            printout_index = index % 4 + 1
+            trajectory_index = index // 4 + 1
         else:
             raise ValueError(f"Unsupported ordering: {self.ordering}")
         x, y = self.get_item(printout_index, trajectory_index, frames=self.frames)
