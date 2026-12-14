@@ -1351,7 +1351,7 @@ def download_Levin2009(tmp_path):
             "y": np.random.rand(255, 255),
             "f": np.random.rand(9, 9),
         }
-        with patch("deepinv.datasets.levin.loadmat", return_value=dummy):
+        with patch("deepinv.datasets.levin.load_mat", return_value=dummy):
             yield "/dummy"
 
 
@@ -1361,7 +1361,7 @@ def test_load_Levin2009_dataset(download_Levin2009, ordering, use_dict_output):
     """Check that Levin2009 has 32 items with sharp, blurry and kernel."""
     dataset = Levin2009(
         root=download_Levin2009,
-        transform=ToTensor(),
+        ordering=ordering,
         download=False,
         use_dict_output=use_dict_output,
     )
@@ -1376,7 +1376,35 @@ def test_load_Levin2009_dataset(download_Levin2009, ordering, use_dict_output):
     batch = batch_as_dict(dataset[0])
     x, y, k = batch["x"], batch["y"], batch["params"]["filter"]
     assert x.shape == y.shape
-    assert k.ndim == 4 and torch.isclose(k.sum(), torch.tensor(1.0))
+    assert k.ndim == 3 and torch.isclose(k.sum(), torch.tensor(1.0))
+
+
+def test_Levin2009_ordering():
+    """Check that `ordering` only changes the enumeration order."""
+
+    def fake_load_mat(path):
+        stem = os.path.basename(path)  # imXX_flitYY.mat
+        image_id, kernel_id = int(stem[2:4]), int(stem[10:12])
+        return {
+            "x": np.full((8, 8), image_id),
+            "y": np.full((8, 8), image_id),
+            "f": np.full((3, 3), kernel_id),
+        }
+
+    with patch("deepinv.datasets.levin.load_mat", side_effect=fake_load_mat):
+        for ordering, (i, k) in [("image_first", (1, 2)), ("kernel_first", (2, 1))]:
+            dataset = Levin2009("/dummy", ordering=ordering, use_dict_output=True)
+            x, _, params = dataset.get_item(i, k)
+            got = dataset[1]
+            assert torch.equal(got["x"], x)
+            assert torch.equal(got["params"]["filter"], params["filter"])
+            assert got["x"].unique().item() == 4 + i  # image 1..4 -> im05..im08
+
+
+def test_Levin2009_bad_ordering(download_Levin2009):
+    dataset = Levin2009(download_Levin2009, ordering="nope", use_dict_output=True)
+    with pytest.raises(ValueError):
+        dataset[0]
 
 
 @pytest.fixture(scope=SCOPE)
