@@ -3353,3 +3353,114 @@ def zea_ultrasound_setup(device="cpu", img_size=(2, 16, 16), enable_pfield=False
         device=str(device),
     )
     return pipeline, params
+
+
+def test_scattering_linear_array(device):
+    r"""
+    Tests the linear array helper of the scattering physics: the incident plane waves
+    must propagate along the steering directions, and the Green operator must be shared
+    (computed once) when all transmitters share the same receivers.
+    """
+    try:
+        import scipy  # noqa: F401
+    except ImportError:
+        pytest.skip("Scipy is required for this test.")
+    if os.name == "nt":
+        pytest.skip("Scipy's special functions are not well supported on Windows.")
+
+    pixels = 32
+    box_length = 1.0
+    wavenumber = 20.0
+    angles = torch.tensor([-0.2, 0.0, 0.3])
+    transmitters, receivers = dinv.physics.scattering.linear_array_sensors(
+        n_elements=8, pitch=0.1, angles=angles, array_position=0.6, device=device
+    )
+    assert transmitters.shape == (2, 3) and receivers.shape == (2, 8)
+    assert torch.allclose(receivers[1], torch.full((8,), 0.6, device=device))
+
+    physics = dinv.physics.Scattering(
+        img_width=pixels,
+        device=device,
+        background_wavenumber=wavenumber,
+        wave_type="plane_wave",
+        transmitters=transmitters,
+        receivers=receivers,
+        box_length=box_length,
+    )
+    # incident plane waves v_i(r) = exp(i k (x sin(theta_i) - y cos(theta_i)))
+    x_dom, y_dom = physics.get_img_grid(device=device, dtype=torch.float64)
+    expected = torch.exp(
+        1j
+        * wavenumber
+        * (
+            x_dom[None] * torch.sin(angles.to(device, torch.float64))[:, None]
+            - y_dom[None] * torch.cos(angles.to(device, torch.float64))[:, None]
+        )
+    ).reshape(1, 3, pixels, pixels)
+    assert (physics.incident_field - expected).abs().max() < 1e-6
+
+    # shared receivers: the Green operator is computed once and broadcast
+    assert physics.born_operator.green_operator.shape == (1, 8, pixels, pixels)
+    full = dinv.physics.scattering.BornOperator.compute_operator(
+        receivers=physics.receivers[:, :1, :],
+        x_domain=x_dom.to(physics.wavenumber.dtype),
+        y_domain=y_dom.to(physics.wavenumber.dtype),
+        wavenumber=physics.wavenumber,
+        pixel_area=physics.pixel_area,
+        img_width=pixels,
+        dtype=physics.wavenumber.dtype,
+        device=device,
+    )
+    assert torch.allclose(full, physics.born_operator.green_operator)
+    assert (
+        physics.born_operator.adjointness_test(
+            torch.ones(
+                (1, 1, pixels, pixels), device=device, dtype=physics.wavenumber.dtype
+            )
+        ).abs()
+        < 1e-4
+    )
+
+    # measurements and gradients have the expected shapes and dtypes
+    x = 0.05 * torch.rand(1, 1, pixels, pixels, device=device)
+    y = physics(x)
+    assert y.shape == (1, 3, 8)
+    grad = physics.A_vjp(x, y)
+    assert grad.shape == x.shape and not grad.is_complex()
+
+
+@pytest.mark.parametrize("solver", ["lsqr", "BiCGStab"])
+def test_scattering_solvers(device, solver):
+    r"""
+    Tests that the Lippmann-Schwinger equation can be solved with rectangular and square linear solvers.
+    """
+    try:
+        import scipy  # noqa: F401
+    except ImportError:
+        pytest.skip("Scipy is required for this test.")
+    if os.name == "nt":
+        pytest.skip("Scipy's special functions are not well supported on Windows.")
+
+    pixels = 32
+    transmitters, receivers = dinv.physics.scattering.circular_sensors(
+        4, radius=1.0, device=device
+    )
+    config = dinv.physics.Scattering.SolverConfig(max_iter=500, tol=1e-8, solver=solver)
+    physics = dinv.physics.Scattering(
+        img_width=pixels,
+        device=device,
+        background_wavenumber=10.0,
+        transmitters=transmitters,
+        receivers=receivers,
+        solver_config=config,
+    )
+    x = torch.zeros(1, 1, pixels, pixels, device=device)
+    x[..., 10:20, 12:22] = 0.1
+    total_field = physics.compute_total_field(x)
+    scattered = total_field - physics.incident_field
+    # residual of the Lippmann-Schwinger equation u_s = G (x (u_s + v))
+    k2 = physics.wavenumber**2
+    residual = scattered - dinv.physics.scattering.apply_filter(
+        k2 * x * total_field, physics.solver.g_fourier
+    )
+    assert residual.norm() / scattered.norm() < 1e-4

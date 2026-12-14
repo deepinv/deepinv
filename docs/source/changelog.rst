@@ -22,6 +22,7 @@ New Features
 - Add dtype attribute to :class:`deepinv.utils.TensorList` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add stagnation tolerance to all linear solvers, default via precision-type (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add :class:`deepinv.utils.TensorList` support to :func:`deepinv.optim.linear.conjugate_gradient` and :func:`deepinv.optim.linear.lsqr` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add :func:`deepinv.physics.scattering.linear_array_sensors` for plane-wave ultrasound with :class:`deepinv.physics.Scattering`, and a new example ``demo_ultrasound_invivo_FWI.py`` on full waveform inversion of in-vivo ultrasound data (by `Julian Tachella`_)
 
 Changed
 ^^^^^^^
@@ -37,6 +38,7 @@ Changed
 - Unify the residual-based convergence criterion across linear solvers (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Make :func:`deepinv.optim.linear.lsqr` condition limit and the :func:`deepinv.optim.linear.conjugate_gradient` numerical-stability constant ``eps`` precision-dependent rather than fixed (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Reduce redundant operator applications and temporary allocations in :func:`deepinv.optim.linear.least_squares`, :func:`deepinv.optim.linear.lsqr` and :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- :class:`deepinv.physics.Scattering` computes the Green operator to the receivers only once when all transmitters share the same receivers, reducing its memory by the number of transmitters (by `Julian Tachella`_)
 
 Fixed
 ^^^^^
@@ -53,6 +55,7 @@ Fixed
 - Fix :func:`deepinv.optim.linear.least_squares` silently ignoring the regularization ``gamma`` and prior ``z`` for square operators (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix ``tol`` getting set to 0 when ``b=0`` in :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix zero-initialisation in :func:`deepinv.optim.linear.lsqr` when ``x0`` is a scalar (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Fix :class:`deepinv.physics.Scattering` with square linear solvers (e.g. ``solver="BiCGStab"``), which failed with an unexpected ``min_iter`` argument (by `Julian Tachella`_)
 
 
 v0.4.3

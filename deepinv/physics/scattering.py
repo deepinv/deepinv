@@ -579,7 +579,7 @@ class BornOperator(LinearPhysics):
         """
         # x: (B,1,H,W), total_field: (1,T,H,W) -> aux (B,T,H,W)
         aux = x * self.total_field
-        # green_operator: (T,R,H,W), aux: (B,T,H,W) -> y: (B,T,R)
+        # green_operator: (T,R,H,W) or (1,R,H,W), aux: (B,T,H,W) -> y: (B,T,R)
         y = torch.einsum("bthw, trhw->btr", aux, self.green_operator)
         return y  # (B,T,R)
 
@@ -590,7 +590,7 @@ class BornOperator(LinearPhysics):
         :param torch.Tensor y: Measurements `(B,T,R)`.
         :returns: (:class:`torch.Tensor`) Scattering potential `(B,1,H,W)`.
         """
-        # y: (B, T, R), green_operator: (T, R, H, W) -> aux: (B, T, H, W)
+        # y: (B, T, R), green_operator: (T, R, H, W) or (1, R, H, W) -> aux: (B, T, H, W)
         aux = torch.einsum("btr, trhw->bthw", y, self.green_operator.conj())
         x = self.total_field.conj() * aux  # (B, T, H, W)
         x = x.sum(1, keepdim=True)  # (B,1,H,W)
@@ -642,6 +642,8 @@ class BornOperator(LinearPhysics):
         Compute Green's function sampled at receiver positions and grid points.
 
         Returns a tensor of shape `(T, R, H, W)` where receivers can vary per transmitter.
+        If all transmitters share the same receivers, the operator is computed only once and a tensor of shape
+        `(1, R, H, W)` is returned, which is broadcast over the transmitters.
 
         :param torch.Tensor receivers: Receiver positions of shape `(2, T, R)`.
         :param torch.Tensor x_domain: x coordinates of image grid points `(H*W,)`.
@@ -651,10 +653,13 @@ class BornOperator(LinearPhysics):
         :param int img_width: Number of img_width per image side `(H=W)`.
         :param torch.dtype dtype: torch.dtype used for internal computations and returned result
         :param str, torch.device device: `torch.device` used for internal computations and returned result
-        :returns: (:class:`torch.Tensor`) Green's function operator of shape `(T, R, H, W)`.
+        :returns: (:class:`torch.Tensor`) Green's function operator of shape `(T, R, H, W)`, or `(1, R, H, W)` if the receivers are shared.
         """
 
         # receivers shape: (2, T, R)
+        if receivers.shape[1] > 1 and bool((receivers == receivers[:, :1, :]).all()):
+            # shared receivers: compute the operator once, broadcast over transmitters
+            receivers = receivers[:, :1, :]
         num_transmitters = receivers.shape[1]
         num_receivers = receivers.shape[2]
 
@@ -741,6 +746,85 @@ def circular_sensors(
     return transmitters, receivers
 
 
+def linear_array_sensors(
+    n_elements: int,
+    pitch: float,
+    angles: torch.Tensor | list[float],
+    array_position: float,
+    device: torch.device | str = "cpu",
+):
+    r"""
+    Generate a linear transducer array transmitting steered plane waves.
+
+    This is the typical setting of ultrafast (plane-wave) ultrasound imaging, see e.g.
+    :class:`deepinv.physics.UltrasoundPlaneWave`: a linear array of ``n_elements`` receivers,
+    placed horizontally at height ``array_position`` (typically just above the top of the image box),
+    transmits plane waves steered by ``angles`` which propagate downwards into the image.
+
+    The outputs are meant to be used with :class:`deepinv.physics.Scattering` with ``wave_type="plane_wave"``,
+    for which the transmitter positions define the direction of propagation of each incident plane wave
+    :math:`v_i(\mathbf{r}) = \exp(\mathrm{i} k_b \mathbf{d}_i^{\top} \mathbf{r})`, with
+    :math:`\mathbf{d}_i = (\sin\theta_i, -\cos\theta_i)` for the steering angle :math:`\theta_i`.
+
+    .. note::
+
+        The phase of the incident plane waves is zero at the center of the image box (the origin),
+        whereas plane-wave ultrasound data is usually referenced to the time at which the plane wave
+        crosses the center of the array. For a time-domain signal referenced at the array center,
+        the frequency-domain data has to be multiplied by
+        :math:`\exp(-\mathrm{i}\omega\, d \cos\theta_i / c)`, where :math:`d` is the distance between the array and the center of the box,
+        to match this convention.
+
+    :param int n_elements: number of elements of the array.
+    :param float pitch: distance between two consecutive elements.
+    :param torch.Tensor, list[float] angles: steering angles :math:`\theta_i` in radians, of shape `(T,)`.
+        Positive angles steer the plane wave towards positive horizontal positions.
+    :param float array_position: vertical position of the array (in the same units as ``pitch`` and the ``box_length`` of the physics).
+    :param str, torch.device device: Torch device for tensors.
+    :return: Tuple of tensors:
+         - `transmitters`: Tensor of shape `(2, T)` with the directions of propagation of the plane waves.
+         - `receivers`: Tensor of shape `(2, n_elements)` with (x,y) positions of the array elements.
+
+    |sep|
+
+    :Examples:
+
+        >>> import torch
+        >>> from deepinv.physics.scattering import linear_array_sensors
+        >>> transmitters, receivers = linear_array_sensors(4, 0.25, [-0.1, 0.0, 0.1], array_position=1.0)
+        >>> transmitters.shape, receivers.shape
+        (torch.Size([2, 3]), torch.Size([2, 4]))
+        >>> receivers[0]
+        tensor([-0.3750, -0.1250,  0.1250,  0.3750])
+
+    """
+    angles = torch.as_tensor(angles, dtype=torch.float32, device=device).reshape(-1)
+    transmitters = torch.stack([torch.sin(angles), -torch.cos(angles)])  # 2, T
+    x_pos = (
+        torch.arange(n_elements, dtype=torch.float32, device=device)
+        - (n_elements - 1) / 2
+    ) * pitch
+    receivers = torch.stack([x_pos, torch.full_like(x_pos, array_position)])  # 2, R
+    return transmitters, receivers
+
+
+def _solver_kwargs(config: "Scattering.SolverConfig" = None) -> dict:
+    r"""
+    Keyword arguments of :func:`deepinv.optim.linear.least_squares` from a solver configuration.
+
+    Only the arguments understood by the linear solvers are kept, so that square solvers
+    (e.g. ``'BiCGStab'``) which do not accept ``min_iter`` can also be used.
+    """
+    if config is None:
+        return {}
+    return dict(
+        solver=config.solver,
+        max_iter=config.max_iter,
+        tol=config.tol,
+        verbose=config.verbose,
+    )
+
+
 def forward_lippmann_schwinger(
     m: torch.Tensor,
     source: torch.Tensor,
@@ -774,7 +858,7 @@ def forward_lippmann_schwinger(
         AT=AT,
         y=b_incident_field,
         init=init,
-        **vars(config) if config is not None else {},
+        **_solver_kwargs(config),
     )
     return scattered_field, b_incident_field
 
@@ -914,7 +998,7 @@ class LippmannSchwingerAdjointState(torch.autograd.Function):
             AT=A,
             y=grad_scattered_field,
             init=init_adjoint,
-            **vars(config) if config is not None else {},
+            **_solver_kwargs(config),
         )
 
         g_adj_v = apply_filter(v, g_fourier.conj())
