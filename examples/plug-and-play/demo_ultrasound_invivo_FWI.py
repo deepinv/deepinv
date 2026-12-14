@@ -292,8 +292,9 @@ dinv.utils.plot(
 #
 # We minimize :math:`\sum_\omega \min_{s_\omega} \tfrac{1}{2}\|s_\omega A_\omega(x) - y_\omega\|^2 + \lambda \mathrm{TV}(x)`
 # with a proximal gradient descent, where :math:`s_\omega` is the unknown source at frequency :math:`\omega`.
-# At each iteration we use a random batch of frequencies from the current frequency band, which grows from the lowest frequencies
-# to the full bandwidth (frequency continuation). The gradient is computed with the adjoint-state method implemented in
+# At each iteration we use all the frequencies of the current frequency band, which grows from the lowest frequencies
+# to the full bandwidth (frequency continuation). Using all the frequencies of the band is important: a few frequencies
+# alone give an aliased (in depth) gradient. The gradient is computed with the adjoint-state method implemented in
 # :class:`deepinv.physics.Scattering`.
 
 
@@ -309,14 +310,14 @@ def estimate_sources(u, y, n_phi=128):
     return amplitude * torch.exp(1j * phi)
 
 
-def fwi(prior=None, lambda_reg=0.0, n_iter=40, batch_size=4):
+def fwi(prior=None, lambda_reg=0.0, n_iter=30, min_band=12):
     x = torch.zeros(1, 1, img_width, img_width, device=device)
     # bounds on the speed of sound: 1400 to 1700 m/s
     x_min, x_max = (c0 / 1.70) ** 2 - 1, (c0 / 1.40) ** 2 - 1
     misfit = []
     for it in range(n_iter):
-        band = max(batch_size, round(len(freqs) * min(1.0, (it + 1) / (0.7 * n_iter))))
-        idx = torch.randperm(band)[:batch_size].tolist()
+        band = max(min_band, round(len(freqs) * min(1.0, (it + 1) / (0.7 * n_iter))))
+        idx = list(range(band))
         x_ = x.detach().clone().requires_grad_(True)
         with torch.enable_grad():
             u = [physics[i].A(x_) for i in idx]
@@ -354,9 +355,11 @@ plt.show()
 # Results
 # -------
 #
-# The FWI images are sharper than the Born migration, since the multiple frequencies and plane waves are inverted jointly
-# instead of being simply back-projected, and the total variation prior removes most of the speckle-like noise
-# while preserving the tissue interfaces. We display the envelope of the recovered (relative) potential.
+# The pipeline runs end to end, but on this in-vivo frame the nonlinear inversion does not improve on the
+# linearized image: the data misfit only decreases by about 10%, i.e. the 2D wave model inside the box explains
+# a small part of the recorded energy (out-of-plane echoes, echoes from outside the box, element directivity and noise
+# are not modelled), and the least-squares inversion amplifies this model mismatch, while the migration (a correlation) is robust to it.
+# We display the envelope of the recovered (relative) potential.
 #
 # .. note::
 #
