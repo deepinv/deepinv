@@ -125,7 +125,7 @@ for name, (x, physics) in datasets.items():
             get_weights_url(model_name="demo", file_name=file_name),
             map_location=device,
         )
-        model.model.load_state_dict(ckpt["state_dict"])
+        model.load_state_dict(ckpt["state_dict"])
         losses = ckpt["losses"]
 
     with torch.no_grad():
