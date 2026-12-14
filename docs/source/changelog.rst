@@ -56,6 +56,7 @@ Fixed
 - Fix ``tol`` getting set to 0 when ``b=0`` in :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix zero-initialisation in :func:`deepinv.optim.linear.lsqr` when ``x0`` is a scalar (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix :class:`deepinv.physics.Scattering` with square linear solvers (e.g. ``solver="BiCGStab"``), which failed with an unexpected ``min_iter`` argument (by `Julian Tachella`_)
+- Fix NaN values in the Green kernel of :class:`deepinv.physics.Scattering` when a frequency of the FFT grid coincides with the background wavenumber (by `Julian Tachella`_)
 
 
 v0.4.3

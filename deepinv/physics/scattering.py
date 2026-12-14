@@ -1059,7 +1059,23 @@ def green_fourier(
     filterf = filterf + constant * s * jv(1, L * s) * hankel1(0, L * k)
     filterf = filterf - constant * k * jv(0, L * s) * hankel1(1, L * k)
 
-    filterf = filterf / (s**2 - k**2)
+    # the numerator vanishes at s = k: use the limit (L'Hopital's rule and the Bessel Wronskian)
+    # g(k) = i pi L^2 / 4 (J0(Lk) H0(Lk) + J1(Lk) H1(Lk)) where a grid frequency hits the wavenumber
+    denominator = s**2 - k**2
+    resonant = denominator.abs() <= 1e-6 * k.abs() ** 2
+    if resonant.any():
+        Lk = L * k
+        limit = (
+            1j
+            * torch.pi
+            * L**2
+            / 4
+            * (jv(0, Lk) * hankel1(0, Lk) + jv(1, Lk) * hankel1(1, Lk))
+        )
+        denominator = torch.where(resonant, torch.ones_like(denominator), denominator)
+        filterf = torch.where(resonant, limit, filterf / denominator)
+    else:
+        filterf = filterf / denominator
     filterf = filterf / 2
 
     # to (1, H, W)

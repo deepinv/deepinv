@@ -341,7 +341,14 @@ def fwi(prior=None, lambda_reg=0.0, n_iter=40, batch_size=4):
 x_fwi, misfit_fwi = fwi()
 x_tv, misfit_tv = fwi(prior=dinv.optim.TVPrior(n_it_max=50), lambda_reg=5e-4)
 
-dinv.utils.plot_curves({"misfit": [misfit_fwi, misfit_tv]})
+plt.figure(figsize=(5, 3))
+plt.plot(misfit_fwi, label="FWI")
+plt.plot(misfit_tv, label="FWI + TV")
+plt.xlabel("iteration")
+plt.ylabel("data misfit per frequency")
+plt.legend()
+plt.tight_layout()
+plt.show()
 
 # %%
 # Results

@@ -3464,3 +3464,28 @@ def test_scattering_solvers(device, solver):
         k2 * x * total_field, physics.solver.g_fourier
     )
     assert residual.norm() / scattered.norm() < 1e-4
+
+
+def test_scattering_green_resonance():
+    r"""
+    The Fourier-domain Green kernel must stay finite (and continuous) when a grid frequency equals the wavenumber.
+    """
+    try:
+        import scipy  # noqa: F401
+    except ImportError:
+        pytest.skip("Scipy is required for this test.")
+    if os.name == "nt":
+        pytest.skip("Scipy's special functions are not well supported on Windows.")
+
+    img_width, box_length = 140, 20.0
+    # grid frequencies are multiples of 1 / (4 box_length): choose k on the 224-th one
+    k = torch.tensor(2 * torch.pi * 224 / (4 * box_length), dtype=torch.complex128)
+    _, g = dinv.physics.scattering.green_fourier(img_width, box_length, k)
+    assert torch.isfinite(g).all()
+    _, g_plus = dinv.physics.scattering.green_fourier(
+        img_width, box_length, k * (1 + 1e-7)
+    )
+    _, g_minus = dinv.physics.scattering.green_fourier(
+        img_width, box_length, k * (1 - 1e-7)
+    )
+    assert (g - (g_plus + g_minus) / 2).norm() / g.norm() < 1e-4
