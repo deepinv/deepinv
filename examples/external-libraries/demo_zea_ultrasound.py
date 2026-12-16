@@ -92,7 +92,7 @@ import numpy as np
 import torch
 import zea
 from scipy import ndimage
-from zea.beamform.delays import compute_t0_delays_planewave
+from zea.beamform import compute_t0_delays_planewave
 from zea.ops import (
     Beamform,
     Demodulate,
