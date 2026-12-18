@@ -60,6 +60,12 @@ See :ref:`pretrained-weights` for more information on pretrained denoisers.
      - RGB, grayscale
      - No
      - Yes
+   * - :class:`deepinv.models.LPN`
+     - CNN (gradient of a convex potential, guaranteed to be a proximal operator)
+     - Any C, H, W
+     - Grayscale BSD, LoDoPaB CT
+     - No
+     - No
    * - :class:`deepinv.models.DRUNet`
      - CNN-UNet
      - Any C; H,W>8

@@ -596,6 +596,20 @@ def test_denoiser(imsize, dummy_dataset, device):
     assert model.has_converged
 
 
+@pytest.mark.parametrize("algorithm", ["PGD", "ADMM"])
+def test_pnp_lpn(algorithm, device):
+    model = dinv.models.LPN(pretrained=None, device=device)
+    x = torch.rand(1, 1, 9, 13, device=device)
+    physics = dinv.physics.Denoising()
+    optimizer = getattr(dinv.optim, algorithm)(
+        data_fidelity=L2(), prior=PnP(model), sigma_denoiser=0.1, max_iter=1
+    )
+    with torch.no_grad():
+        # With identity physics and its default initialization, the first
+        # PGD/ADMM iterate is exactly one application of the denoiser.
+        torch.testing.assert_close(optimizer(x, physics), model(x))
+
+
 # GD not implemented for this one
 @pytest.mark.parametrize(
     "pnp_algo",

@@ -74,6 +74,7 @@ Deep Architectures
    deepinv.models.Restormer
    deepinv.models.MPRNet
    deepinv.models.ICNN
+   deepinv.models.LPN
    deepinv.models.VarNet
    deepinv.models.MoDL
    deepinv.models.DIRECTModel

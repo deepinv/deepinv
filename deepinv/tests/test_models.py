@@ -103,6 +103,8 @@ def choose_denoiser(name, imsize):
         out = dinv.models.BM3D()
     elif name == "dncnn":
         out = dinv.models.DnCNN(in_channels=imsize[0], out_channels=imsize[0])
+    elif name == "lpn":
+        out = dinv.models.LPN(pretrained=None)
     elif name == "waveletdenoiser":
         out = dinv.models.WaveletDenoiser()
     elif name == "waveletdict":
@@ -449,7 +451,7 @@ def test_denoiser_color(imsize, device, denoiser):
     assert x_hat.shape == x.shape
 
 
-@pytest.mark.parametrize("denoiser", MODEL_LIST)
+@pytest.mark.parametrize("denoiser", MODEL_LIST + ["lpn"])
 def test_denoiser_gray(imsize_1_channel, device, denoiser):
     # except scunet and dsccp, all models support 1 channel
     if denoiser not in ["scunet", "dsccp"]:
@@ -1008,6 +1010,133 @@ def test_icnn(dims, device, rng):
     potential = model(y)
     grad = model.grad(y)
     assert grad.shape == x.shape
+
+
+@pytest.mark.parametrize(
+    "shape", [(1, 1, 64, 64), (2, 1, 17, 23), (1, 1, 65, 81), (1, 1, 1, 1)]
+)
+def test_lpn(shape, device):
+    model = dinv.models.LPN(pretrained=None, device=device)
+    x = torch.rand(shape, device=device)
+    original = x.clone()
+    with torch.no_grad():
+        output = model(x)
+        torch.testing.assert_close(model(x, torch.tensor(0.1, device=device)), output)
+    assert output.shape == x.shape
+    assert not output.requires_grad and not x.requires_grad
+    torch.testing.assert_close(x, original)
+
+
+@pytest.mark.parametrize("pretrained", ["bsd", "ct"])
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"in_channels": 3},
+        {"hidden_channels": 32},
+        {"beta": 50.0},
+        {"alpha": 1e-4},
+        {"beta": -1},
+    ],
+)
+def test_lpn_pretrained_parameters(pretrained, settings):
+    state = dinv.models.LPN(pretrained=None).state_dict()
+    with patch(
+        "deepinv.models.lpn.load_state_dict_from_url", return_value=state
+    ) as download:
+        with pytest.warns(UserWarning, match="overrides architecture parameters"):
+            model = dinv.models.LPN(pretrained=pretrained, stride=16, **settings)
+        download.assert_called_once()
+    assert model.in_channels == 1
+    assert model.lin[0].out_channels == 256
+    assert model.act.beta == 100.0
+    assert model.alpha == 1e-6
+    assert model.stride == 16
+    assert model.lin[0].weight.device == torch.device("cpu")
+
+
+def test_lpn_custom_parameters(device, tmp_path):
+    settings = dict(in_channels=3, hidden_channels=8, beta=20.0, alpha=1e-4)
+    model = dinv.models.LPN(3, 8, 20.0, 1e-4, pretrained=None, device=device)
+    x = torch.rand(2, 3, 17, 23, device=device, requires_grad=True)
+    expected = torch.autograd.grad(model.convex_potential(x).sum(), x)[0]
+    with torch.no_grad():
+        output = model(x)
+        torch.testing.assert_close(output, expected)
+        model.alpha *= 2
+        torch.testing.assert_close(
+            model(x) - output, settings["alpha"] * (2 * x - 1), atol=1e-7, rtol=1e-3
+        )
+        model.alpha = settings["alpha"]
+    assert model.act.beta == settings["beta"]
+    checkpoint = tmp_path / "lpn.pt"
+    torch.save(model.state_dict(), checkpoint)
+    restored = dinv.models.LPN(pretrained=checkpoint, device=device, **settings)
+    with torch.no_grad():
+        torch.testing.assert_close(restored(x), output)
+
+
+@pytest.mark.parametrize(
+    "settings", [{"beta": 0}, {"beta": -1}, {"alpha": 0}, {"alpha": -1}]
+)
+def test_lpn_invalid_parameters(settings):
+    with pytest.raises(ValueError, match="must be positive"):
+        dinv.models.LPN(pretrained=None, **settings)
+
+
+def test_lpn_potential(device):
+    model = dinv.models.LPN(pretrained=None, device=device)
+    x = torch.rand(1, 1, 9, 13, device=device, requires_grad=True)
+    expected = torch.autograd.grad(model.convex_potential(x).sum(), x)[0]
+    output = model(x)
+    torch.testing.assert_close(output, expected)
+    output.square().mean().backward()
+    assert torch.isfinite(x.grad).all()
+    assert all(
+        parameter.grad is not None and torch.isfinite(parameter.grad).all()
+        for name, parameter in model.named_parameters()
+        if name != "lin.7.bias"
+    )
+    with torch.no_grad():
+        model.lin[1].weight.fill_(-1)
+    model.zero_clip_weights()
+    assert all((layer.weight >= 0).all() for layer in model.lin[1:])
+
+
+@pytest.mark.parametrize("shape", [(1, 1, 64, 64), (2, 1, 65, 81), (1, 1, 1, 1)])
+def test_lpn_prior(shape, device):
+    model = dinv.models.LPN(pretrained=None, device=device).double()
+    # A known convex potential gives an analytic oracle for the inverse solver,
+    # coordinate normalization and whole-image overlap handling.
+    with patch.object(
+        model, "_scalar", side_effect=lambda x: x.square().flatten(1).sum(1) / 4
+    ):
+        x = torch.rand(shape, device=device, dtype=torch.float64)
+        with torch.no_grad():
+            torch.testing.assert_close(model(x), x / 2 + 0.25)
+            values = model.prior(x, max_iter=10, tol=1e-8)
+        expected = (2 * x - 1).square().flatten(1).sum(1) / 8
+        torch.testing.assert_close(values, expected)
+        assert not values.requires_grad
+        assert all(parameter.grad is None for parameter in model.parameters())
+    with patch.object(
+        model, "_scalar", side_effect=lambda x: x.pow(4).flatten(1).sum(1) / 4
+    ):
+        with pytest.warns(UserWarning, match="inversion did not reach"):
+            model.prior(torch.full_like(x, 0.75), max_iter=1, tol=1e-12)
+
+
+@pytest.mark.parametrize("pretrained", ["bsd", "ct"])
+def test_lpn_perf(pretrained, device, load_example_image):
+    model = dinv.models.LPN(pretrained=pretrained, device=device)
+    x = load_example_image(
+        "butterfly.png", img_size=64, grayscale=True, resize_mode="resize"
+    ).to(device)
+    rng = torch.Generator(device=device).manual_seed(123)
+    noisy = x + 0.1 * torch.randn(x.shape, generator=rng, device=device)
+    with torch.no_grad():
+        output = model(noisy)
+    psnr = PSNR(max_pixel=1)
+    assert torch.all(psnr(output, x) > psnr(noisy, x) + 1)
 
 
 @pytest.mark.parametrize("model_kind", ["DIP", "Poisson2Sparse"])
