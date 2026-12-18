@@ -92,7 +92,7 @@ import numpy as np
 import torch
 import zea
 from scipy import ndimage
-from zea.beamform.delays import compute_t0_delays_planewave
+from zea.beamform import compute_t0_delays_planewave
 from zea.ops import (
     Beamform,
     Demodulate,
@@ -241,7 +241,7 @@ dinv.utils.plot(
 # %%
 # We build the physics, check that :math:`A` and DAS are indeed adjoint with
 # :meth:`adjointness_test <deepinv.physics.LinearPhysics.adjointness_test>`, and
-# compute the operator norm for the step size of FISTA.
+# compute the squared operator norm for the step size of FISTA.
 
 physics_sim = dinv.physics.UltrasoundWithZea(das_pipeline, params_sim)
 
@@ -252,7 +252,7 @@ with torch.no_grad():
     print(
         f"Adjointness test (should be ~0): {physics_sim.adjointness_test(x_das_sim):.1e}"
     )
-    norm_sim = physics_sim.compute_norm(
+    norm_sim = physics_sim.compute_sqnorm(
         x_das_sim, max_iter=500, tol=1e-2, verbose=False
     )
 
@@ -355,7 +355,7 @@ physics_all = dinv.physics.UltrasoundWithZea(das_pipeline, params)
 with torch.no_grad():
     x_das = physics.A_adjoint(y)
     x_compound = physics_all.A_adjoint(y_all)
-    norm = physics.compute_norm(x_das, max_iter=500, tol=1e-2, verbose=False)
+    norm = physics.compute_sqnorm(x_das, max_iter=500, tol=1e-2, verbose=False)
 
 # %%
 # A single plane wave leaves clutter in the dark lumen. Compounding all plane
