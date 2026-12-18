@@ -888,7 +888,9 @@ def test_loss_logging(
         ):
             l = losses[k]
             assert loss_name == l.__class__.__name__
-            assert all([abs(value - l.value_train) < 1e-6 for value in loss_history])
+            # these losses do not set requires_train_mode, so eval losses are
+            # computed with the model in eval mode
+            assert all([abs(value - l.value_eval) < 1e-6 for value in loss_history])
     else:
         for loss_history in trainer.eval_loss_history.values():
             assert len(loss_history) == 0
@@ -963,14 +965,12 @@ def test_model_forward_passes(
         (epochs // eval_interval) + (eval_interval - 1)
     )
 
-    # checking number of eval calls
+    # checking number of eval calls: SupLoss does not require train mode, so the
+    # eval loss forward runs in eval mode and is shared with the metrics (one pass)
     assert model.eval_count == eval_calls
 
     # checking number of train calls
-    if compute_eval_losses:
-        assert model.train_count == train_calls + eval_calls
-    else:
-        assert model.train_count == train_calls
+    assert model.train_count == train_calls
 
     model.train_count = 0
     model.eval_count = 0
@@ -979,11 +979,54 @@ def test_model_forward_passes(
 
     test_calls = len(eval_dataloader)
     assert model.eval_count == test_calls
+    assert model.train_count == 0
 
-    if compute_eval_losses:
-        assert model.train_count == test_calls
-    else:
-        assert model.train_count == 0
+
+class ConstantLossTrainMode(ConstantLossEvalTrain):
+    requires_train_mode = True
+
+
+def test_eval_loss_requires_train_mode(dummy_dataset, imsize, device, tmpdir):
+    r"""Losses with ``requires_train_mode=True`` are evaluated with the model in train mode."""
+    train_data = get_dummy_dataset(imsize=imsize, N=4, value=1.0)
+    eval_data = get_dummy_dataset(imsize=imsize, N=2, value=1.0)
+    dataloader = DataLoader(train_data, batch_size=2)
+    eval_dataloader = DataLoader(eval_data, batch_size=2)
+    physics = dinv.physics.Inpainting(img_size=imsize, device=device, mask=0.5)
+
+    model = DummyModel().to(device)
+    loss = ConstantLossTrainMode(1 / 2, -1 / 2, device)
+    epochs = 2
+
+    trainer = dinv.Trainer(
+        model=model,
+        device=device,
+        save_path=tmpdir,
+        verbose=False,
+        show_progress_bar=False,
+        physics=physics,
+        epochs=epochs,
+        losses=loss,
+        optimizer=torch.optim.SGD(model.parameters(), lr=1e-3),
+        train_dataloader=dataloader,
+        eval_dataloader=eval_dataloader,
+        online_measurements=True,
+        compute_eval_losses=True,
+    )
+
+    trainer.train()
+
+    # eval losses are computed with the model in train mode for this loss
+    assert all(
+        abs(v - loss.value_train) < 1e-6
+        for v in trainer.eval_loss_history[loss.__class__.__name__]
+    )
+
+    # per eval batch: one train-mode pass for the loss, one eval-mode pass for metrics
+    train_calls = len(dataloader) * epochs
+    eval_calls = len(eval_dataloader) * epochs
+    assert model.train_count == train_calls + eval_calls
+    assert model.eval_count == eval_calls
 
 
 # We test that the gradient norm is correctly computed and printed to the
@@ -1067,6 +1110,30 @@ def test_gradient_norm(dummy_dataset, imsize, device, tmpdir, grad_clip):
         ]
         assert len(grads) > 0
         assert torch.linalg.vector_norm(torch.cat(grads), ord=2) <= grad_clip + 1e-1
+
+
+def test_grad_clip_without_check_grad(dummy_dataset, imsize, device, tmpdir):
+    # grad_clip must apply with the default check_grad=False (no AttributeError)
+    dataloader = DataLoader(dummy_dataset, batch_size=2)
+    physics = dinv.physics.Inpainting(img_size=imsize, device=device, mask=0.5)
+    model = DummyModel().to(device)
+    trainer = dinv.Trainer(
+        model=model,
+        device=device,
+        save_path=tmpdir,
+        verbose=False,
+        show_progress_bar=False,
+        physics=physics,
+        epochs=1,
+        losses=dinv.loss.SupLoss(),
+        optimizer=torch.optim.SGD(model.parameters(), lr=1e-3),
+        train_dataloader=dataloader,
+        online_measurements=True,
+        grad_clip=0.5,
+    )
+    trainer.train()
+    assert not hasattr(trainer, "check_grad_val")
+    assert model.param.grad.norm().item() <= 0.5 + 1e-6
 
 
 # Test output directory collision detection
