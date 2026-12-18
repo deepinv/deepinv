@@ -356,7 +356,7 @@ class DistributedReplicatedParameters:
     :class:`DistributedProcessing`.
 
     :param DistributedContext ctx: distributed context manager.
-    :param Sequence[torch.nn.Parameter] parameters: replicated trainable parameters.
+    :param Sequence[torch.nn.parameter.Parameter] parameters: replicated trainable parameters.
     :param bool | None average: average (`True`) or sum (`False`) gradients across ranks. If `None` (default), uses `ctx.gradient_reduction`.
     """
 
