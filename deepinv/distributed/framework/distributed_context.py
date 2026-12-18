@@ -365,7 +365,7 @@ class DistributedContext:
         All ranks must call the metric the same number of times.
 
         :param deepinv.loss.metric.Metric metric: metric, modified in place.
-        :return: the same metric, scoring the whole dataset.
+        :return: the same metric, gathering the scores of all groups.
         """
         metric.register_forward_hook(
             lambda module, args, output: gather_metric_scores(self, output)
@@ -415,6 +415,10 @@ class DistributedContext:
                 "DDP-managed parameters must use ctx.gradient_reduction; "
                 "remove the per-parameter average override or align it with the context"
             )
+        # DDP only syncs the initial weights over dp_group.
+        for p in module.parameters():
+            if p.requires_grad:
+                self.broadcast(p.data)
         ddp = DistributedDataParallel(module, process_group=self.dp_group, **kwargs)
         self._ddp_managed_parameter_ids.update(id(p) for p in module.parameters())
         for p in module.parameters():

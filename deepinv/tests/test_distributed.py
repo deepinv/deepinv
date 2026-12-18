@@ -1491,6 +1491,47 @@ def test_ddp_repeated_processor_and_small_buckets():
         assert gradient == pytest.approx(gradients[0])
 
 
+def _test_ddp_empty_inner_rank_worker(rank, world_size, args):
+    with DistributedContext(device_mode="cpu", inner_world_size=3) as ctx:
+        denoiser = _MultiLayerDenoiser().to(ctx.device)
+        reference = _MultiLayerDenoiser().to(ctx.device)
+        # 2 patches for 3 inner ranks: the last one has no work.
+        model = distribute(denoiser, ctx, tiling_dims=(-1,), patch_size=8, overlap=0)
+        model = ctx.distributed_data_parallel(
+            model, find_unused_parameters=args["find_unused_parameters"]
+        )
+        x = torch.linspace(0.0, 1.0, 256, device=ctx.device).reshape(1, 1, 16, 16)
+
+        # DDP rebuilds its buckets after the first iteration.
+        for _ in range(2):
+            model.zero_grad()
+            model(x * (ctx.dp_rank + 1)).square().mean().backward()
+
+        loss = 0.0
+        for replica in range(ctx.dp_world_size):
+            patches = (x * (replica + 1)).split(8, dim=-1)
+            output = torch.cat([reference(patch) for patch in patches], dim=-1)
+            loss = loss + output.square().mean() / ctx.dp_world_size
+        loss.backward()
+
+        for p, p_ref in zip(denoiser.parameters(), reference.parameters(), strict=True):
+            assert torch.allclose(p.grad, p_ref.grad, atol=1e-6)
+        return "success"
+
+
+@pytest.mark.parametrize("find_unused_parameters", [False, True])
+def test_ddp_empty_inner_rank(find_unused_parameters):
+    """Ranks without patches must still get the same gradient as a single process."""
+    config = {"device_mode": "cpu", "world_size": 6, "skip_reason": None}
+    results = run_distributed_test(
+        _test_ddp_empty_inner_rank_worker,
+        config,
+        {"find_unused_parameters": find_unused_parameters},
+        timeout_per_rank=30.0,
+    )
+    assert results == ["success"] * 6
+
+
 def _test_ddp_rejects_higher_order_worker(rank, world_size, args):
     """DDP bucket collectives must not silently claim higher-order support."""
     with DistributedContext(device_mode="cpu", inner_world_size=2) as ctx:

@@ -306,7 +306,10 @@ class DistributedParameterSync(torch.autograd.Function):
                 if not dist_ctx.is_ddp_managed_parameter(p)
             ]
             if not params:
-                return (grad_output, None) + (None,) * len(autograd_ctx.parameters)
+                # Zeros, so that DDP sees them as used on ranks without patches.
+                return (grad_output, None) + tuple(
+                    p.new_zeros(()).expand_as(p) for p in autograd_ctx.parameters
+                )
             graph_task_id = torch._C._current_graph_task_id()
             scheduled = dist_ctx._param_sync_scheduled_tasks
             pending = dist_ctx._param_sync_pending.setdefault(graph_task_id, {})

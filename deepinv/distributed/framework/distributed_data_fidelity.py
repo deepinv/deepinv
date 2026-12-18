@@ -78,9 +78,9 @@ class DistributedDataFidelity(torch.nn.Module):
             if num_operators is None:
                 raise ValueError("num_operators must be provided when using a factory.")
             # Create local data fidelity instances using factory
-            local_indexes = list(ctx.local_indices(num_operators))
+            self.local_indexes = list(ctx.local_indices(num_operators))
             local_data_fidelities = []
-            for i in local_indexes:
+            for i in self.local_indexes:
                 df = data_fidelity(i, ctx.device, factory_kwargs)
                 local_data_fidelities.append(df)
             # Register as ModuleList for proper parameter management
@@ -127,6 +127,13 @@ class DistributedDataFidelity(torch.nn.Module):
         """
 
         self._check_is_distributed_physics(physics)
+        if self.single_fidelity is None and self.local_indexes != physics.local_indexes:
+            raise ValueError(
+                "Data fidelities and physics are not sharded the same way: this rank has "
+                f"fidelities {self.local_indexes} and operators {physics.local_indexes}. "
+                "Use a single shared data fidelity, or shard the physics with "
+                "ctx.local_indices(num_operators)."
+            )
 
         # Compute local forward measurements through the distributed physics API.
         # We request the internal graph-anchor tensor so empty ranks can still
