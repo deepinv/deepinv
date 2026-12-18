@@ -90,10 +90,10 @@ class Flickr2kHR(ImageFolder):
                     )
                     # extract local zip file
                     extract_zipfile(os.path.join(self.root, filename), self.root)
-                    hr_folder = os.path.join(self.root, "Flickr2k")
+                    hr_folder = os.path.join(self.root, "Flickr2K")
                     if os.path.exists(hr_folder):
                         for i in range(1, 2651):
-                            f_name = "000000"[: -len(str(i))] + str(i) + ".txt"
+                            f_name = f"{i:06}.txt"
                             if os.path.exists(f_name):  # pragma: no cover
                                 os.remove(os.path.join(f_name))
                     if self.check_dataset_exists():
