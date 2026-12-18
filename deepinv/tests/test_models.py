@@ -2298,3 +2298,92 @@ def test_direct_model(model_name, device):
         # Real test with downloaded models
         psnr = dinv.metric.PSNR(complex_abs=True, norm_inputs="min_max")(x_hat, x)
         assert psnr.mean().item() > 10
+
+
+def _nectr(name, device, **kwargs):
+    r"""Build a tiny NECTR or NECTRUNet for fast tests."""
+    if name == "nectr":
+        return dinv.models.NECTR(
+            in_channel=3,
+            latent_dim=8,
+            residual_depth=1,
+            proj_depth=1,
+            patch_rad=1,
+            window_rad=1,
+            device=device,
+            **kwargs,
+        ).to(device)
+    return dinv.models.NECTRUNet(
+        in_channel=3, scales=2, window_rad=1, device=device, **kwargs
+    ).to(device)
+
+
+@pytest.mark.parametrize("name", ["nectr", "nectrunet"])
+@pytest.mark.parametrize("agg_type", ["non_symm", "symm_cached", "symm_uncached"])
+def test_nectr_agg_types(name, agg_type, device):
+    model = _nectr(name, device, agg_type=agg_type)
+    x = torch.rand(1, 3, 16, 16, device=device)
+    with torch.no_grad():
+        y = model(x, sigma=0.1)
+    assert y.shape == x.shape
+    assert torch.isfinite(y).all()
+    if agg_type == "symm_cached":
+        assert model.hold_cache == {}  # cache is cleared after the forward pass
+
+
+def test_nectr_symm_cached_matches_uncached(device):
+    torch.manual_seed(0)
+    model = _nectr("nectr", device, agg_type="symm_cached")
+    x = torch.rand(1, 3, 16, 16, device=device)
+    with torch.no_grad():
+        y_cached = model(x, sigma=0.1)
+        model.agg_type = "symm_uncached"
+        y_naive = model(x, sigma=0.1)
+    assert torch.allclose(y_cached, y_naive, atol=1e-5)
+
+
+@pytest.mark.parametrize("output_activation", ["exp", "sig"])
+def test_nectr_output_activation(output_activation, device):
+    model = _nectr("nectr", device, output_activation=output_activation)
+    x = torch.rand(1, 3, 16, 16, device=device)
+    with torch.no_grad():
+        y = model(x, sigma=0.1)
+    assert y.shape == x.shape
+    assert torch.isfinite(y).all()
+
+
+def test_nectr_reference(device):
+    x = torch.rand(1, 3, 16, 16, device=device)
+    reference = torch.rand(1, 3, 16, 16, device=device)
+    model = _nectr("nectr", device, blind=True)
+    with torch.no_grad():
+        y_arg = model(x, reference=reference)
+        model.reference = reference
+        y_attr = model(x)
+    assert torch.allclose(y_arg, y_attr)
+
+
+def test_nectr_sigma_handling(device):
+    x = torch.rand(1, 3, 16, 16, device=device)
+    with torch.no_grad():
+        assert _nectr("nectr", device, blind=True)(x).shape == x.shape
+        with pytest.raises(ValueError, match="sigma is None"):
+            _nectr("nectr", device, blind=False)(x)
+
+
+def test_nectr_invalid_options(device):
+    with pytest.warns(UserWarning, match="agg_type"):
+        model = _nectr("nectr", device, agg_type="foo")
+    assert model.agg_type == "non_symm"
+    with pytest.warns(UserWarning, match="output_activation"):
+        model = _nectr("nectr", device, output_activation="foo")
+    assert model.output_activation == "control_sigmoid"
+
+
+def test_nectr_base_not_implemented():
+    base = dinv.models.nectr.NECTR_Base("non_symm")
+    x = torch.rand(1, 3, 8, 8)
+    with pytest.raises(NotImplementedError):
+        base.pre_activation(x)
+    with pytest.raises(NotImplementedError):
+        base.N_theta(x, x)
