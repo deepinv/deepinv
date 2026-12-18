@@ -16,7 +16,7 @@ from deepinv.loss import Metric
 import numpy as np
 import h5py
 from importlib.util import find_spec
-
+import re
 import deepinv as dinv
 from deepinv.datasets import (
     BrainWebPET,
@@ -33,6 +33,7 @@ from deepinv.datasets import (
     LsdirHR,
     FMD,
     Kohler,
+    Levin2009,
     FastMRISliceDataset,
     SimpleFastMRISliceDataset,
     MRISliceTransform,
@@ -1334,6 +1335,77 @@ def test_load_Kohler_dataset(download_Kohler, frames, ordering, use_dict_output)
         assert (
             type(blurry_shot) == PIL.PngImagePlugin.PngImageFile
         ), "The blurry frame is unexpectedly not a PIL image."
+
+
+@pytest.fixture
+def download_Levin2009(tmp_path):
+    """Download the Levin2009 dataset before a test and remove it after completion."""
+    if not os.environ.get("DEEPINV_MOCK_TESTS", False):
+        root = str(tmp_path / "Levin2009")
+        Levin2009.download(root)
+        yield root
+        shutil.rmtree(root)
+    else:
+        dummy = {
+            "x": np.random.rand(255, 255),
+            "y": np.random.rand(255, 255),
+            "f": np.random.rand(9, 9),
+        }
+        with patch("deepinv.datasets.levin.load_mat", return_value=dummy):
+            yield "/dummy"
+
+
+@pytest.mark.parametrize("ordering", ["image_first", "kernel_first"])
+@pytest.mark.parametrize("use_dict_output", [True, False], indirect=True)
+def test_load_Levin2009_dataset(download_Levin2009, ordering, use_dict_output):
+    """Check that Levin2009 has 32 items with sharp, blurry and kernel."""
+    dataset = Levin2009(
+        root=download_Levin2009,
+        ordering=ordering,
+        download=False,
+        use_dict_output=use_dict_output,
+    )
+
+    check_dataset_format(
+        dataset,
+        length=32,
+        dtype=dict if use_dict_output else tuple,
+        allow_non_tensor=False,
+    )
+
+    batch = batch_as_dict(dataset[0])
+    x, y, k = batch["x"], batch["y"], batch["params"]["filter"]
+    assert x.shape == y.shape
+    assert k.ndim == 3 and torch.isclose(k.sum(), torch.tensor(1.0))
+
+
+def test_Levin2009_ordering():
+    """Check that `ordering` only changes the enumeration order."""
+
+    def fake_load_mat(path):
+        image_id, kernel_id = map(
+            int, re.search(r"im(\d+)_flit(\d+)\.mat", os.path.basename(path)).groups()
+        )
+        return {
+            "x": np.full((8, 8), image_id),
+            "y": np.full((8, 8), image_id),
+            "f": np.full((3, 3), kernel_id),
+        }
+
+    with patch("deepinv.datasets.levin.load_mat", side_effect=fake_load_mat):
+        for ordering, (i, k) in [("image_first", (1, 2)), ("kernel_first", (2, 1))]:
+            dataset = Levin2009("/dummy", ordering=ordering, use_dict_output=True)
+            x, _, params = dataset.get_item(i, k)
+            got = dataset[1]
+            assert torch.equal(got["x"], x)
+            assert torch.equal(got["params"]["filter"], params["filter"])
+            assert got["x"].unique().item() == 4 + i  # image 1..4 -> im05..im08
+
+
+def test_Levin2009_bad_ordering(download_Levin2009):
+    dataset = Levin2009(download_Levin2009, ordering="nope", use_dict_output=True)
+    with pytest.raises(ValueError):
+        dataset[0]
 
 
 @pytest.fixture(scope=SCOPE)
