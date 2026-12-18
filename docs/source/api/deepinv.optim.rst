@@ -92,6 +92,7 @@ Priors
    deepinv.optim.WaveletPrior
    deepinv.optim.TVPrior
    deepinv.optim.RDP
+   deepinv.optim.AnatomicalPrior
    deepinv.optim.TVL1Prior
    deepinv.optim.SmoothedTVPrior
    deepinv.optim.PatchPrior

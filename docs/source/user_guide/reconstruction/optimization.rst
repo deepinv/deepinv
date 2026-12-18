@@ -187,6 +187,9 @@ priors (eg. Tikhonov regularization) but also implicit priors (eg. plug-and-play
    * - :class:`deepinv.optim.RDP`
      - :math:`\reg{x}=\sum_{\{j,k\}\in\mathcal{N}}\frac{(x_j-x_k)^2}{x_j+x_k+\gamma|x_j-x_k|}`
      - Yes
+   * - :class:`deepinv.optim.AnatomicalPrior`
+     - :math:`\reg{x}=\frac{1}{2}\sum_j\sum_{k\in\mathcal{N}_j}w_{jk}\,\phi(x_j-x_k)` where the weights :math:`w_{jk}` are computed from an anatomical image
+     - Yes
    * - :class:`deepinv.optim.TVL1Prior`
      - :math:`\reg{x}=\|Dx\|_{1}` where :math:`D` is a finite difference operator
      - Yes
