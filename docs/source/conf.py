@@ -444,6 +444,7 @@ llms_txt_suppress_unknown_node_warnings = [
     "admonition",
     "PassthroughTextElement",
     "citation",
+    "meta",
 ]
 
 # Custom sort key above throws new warning in Sphinx 7.3.0, so ignore this. See https://github.com/sphinx-doc/sphinx/issues/12300
