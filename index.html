@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="./" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta content="image processing, image reconstruction, imaging, computational imaging, inverse problems, deep learning, mri, superresolution, computed tomography, plug-and-play, deblurring, diffusion models, unfolded, deep equilibrium models" name="keywords" />
+
+<link rel="alternate" type="text/markdown" href="index.html.md">
+<link rel="describedby" href="llms.txt">
+    <title>DeepInverse: a Python library for imaging with deep learning &#8212; deepinv 0.5.0 documentation</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="_static/plot_directive.css" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery.css?v=c83e6b79" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-binder.css?v=f4aeca0c" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-dataframe.css?v=2082cf3c" />
+    <link rel="stylesheet" type="text/css" href="_static/sg_gallery-rendered-html.css?v=1277b6f3" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-design.min.css?v=6a604523" />
+    <link rel="stylesheet" type="text/css" href="_static/custom.css?v=54951dc8" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
+
+    <script src="_static/documentation_options.js?v=1dd76d02"></script>
+    <script src="_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/sg-tags.js?v=d80f6fa4"></script>
+    <script src="_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="_static/copybutton.js?v=35a8b989"></script>
+    <script data-sd-tabs-storage-prefix="sphinx-design-tab-id-" src="_static/design-tabs.js?v=fcb327ea"></script>
+    <script data-domain="deepinv.org" defer="defer" src="https://plausible.io/js/script.js"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'index';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <script src="_static/main.js?v=9370cc1c"></script>
+    <link rel="canonical" href="https://deepinv.org/index.html" />
+    <link rel="icon" href="_static/logo.ico"/>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Quickstart" href="quickstart.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="" />
+  
+    
+    <script src="_static/searchtools.js"></script>
+    <script src="_static/language_data.js"></script>
+    <script src="searchindex.js"></script>
+  
+  </head>
+  <body data-default-mode="">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+<aside class="bd-header-announcement" aria-label="Announcement">
+  <div class="bd-header-announcement__content">📧 <a href='https://forms.gle/TFyT7M2HAWkJYfvQ7' target='_blank'> Join our mailing list</a> for releases and updates.<br></div>
+</aside>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="#">
+  
+  
+  
+  
+  
+    
+    
+      
+    
+    
+    <img src="_static/deepinv_logolarge.png" class="logo__image only-light" alt="deepinv 0.5.0 documentation - Home"/>
+    <img src="_static/logo_large_dark.png" class="logo__image only-dark pst-js-only" alt="deepinv 0.5.0 documentation - Home"/>
+  
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="auto_examples/index.html">
+    Examples
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="user_guide.html">
+    User Guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="API.html">
+    API
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="auto_benchmarks/benchmarks.html">
+    Benchmarks
+  </a>
+</li>
+
+            <li class="nav-item dropdown">
+                <button class="btn dropdown-toggle nav-item" type="button"
+                data-bs-toggle="dropdown" aria-expanded="false"
+                aria-controls="pst-nav-more-links">
+                    More
+                </button>
+                <ul id="pst-nav-more-links" class="dropdown-menu">
+                    
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="finding_help.html">
+    Finding Help
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="contributing.html">
+    Contributing to DeepInverse
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="community.html">
+    Community
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="changelog.html">
+    Change Log
+  </a>
+</li>
+
+
+<li class=" ">
+  <a class="nav-link dropdown-item nav-internal" href="roadmap.html">
+    Roadmap
+  </a>
+</li>
+
+                </ul>
+            </li>
+            
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+        <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/deepinv/deepinv" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar hide-on-wide">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="quickstart.html">
+    Quickstart
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="auto_examples/index.html">
+    Examples
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="user_guide.html">
+    User Guide
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="API.html">
+    API
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="auto_benchmarks/benchmarks.html">
+    Benchmarks
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="finding_help.html">
+    Finding Help
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="contributing.html">
+    Contributing to DeepInverse
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="community.html">
+    Community
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="changelog.html">
+    Change Log
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="roadmap.html">
+    Roadmap
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+          <div class="navbar-item"><ul class="navbar-icon-links"
+    aria-label="Icon Links">
+        <li class="nav-item">
+          
+          
+          
+          
+          
+          
+          
+          
+          <a href="https://github.com/deepinv/deepinv" title="GitHub" class="nav-link pst-navbar-icon" rel="noopener" target="_blank" data-bs-toggle="tooltip" data-bs-placement="bottom"><i class="fa-brands fa-square-github fa-lg" aria-hidden="true"></i><span class="visually-hidden">GitHub</span></a>
+        </li>
+</ul></div>
+        
+      </div>
+    
+  </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none"></div>
+              
+              
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="deepinverse-a-python-library-for-imaging-with-deep-learning">
+<h1>DeepInverse: a Python library for imaging with deep learning<a class="headerlink" href="#deepinverse-a-python-library-for-imaging-with-deep-learning" title="Link to this heading">#</a></h1>
+<div class="toctree-wrapper compound">
+</div>
+<div class="landing-intro docutils container">
+<p>DeepInverse is an open-source PyTorch library for solving imaging inverse problems.
+The library is part of the official <a class="reference external" href="https://pytorch.landscape2.io/?item=modeling--computer-vision--deepinverse">PyTorch Ecosystem</a>. DeepInverse accelerates deep learning research across imaging domains, enhances research reproducibility via a common modular framework of problems and algorithms, and lowers the entrance bar to new practitioners.</p>
+</div>
+<p><a class="reference external" href="https://github.com/deepinv/deepinv"><img alt="Star DeepInverse on GitHub" src="https://img.shields.io/github/stars/deepinv/deepinv?style=flat&amp;label=%E2%AD%90%20Star%20us%20on%20GitHub" /></a> <a class="reference external" href="https://pypistats.org/packages/deepinv"><img alt="Monthly PyPI downloads of DeepInverse" src="https://img.shields.io/pypi/dm/deepinv.svg?logo=pypi&amp;label=pip%20install&amp;color=fedcba" /></a> <a class="reference external" href="https://discord.gg/qBqY5jKw3p"><img alt="Join our Discord server" src="https://dcbadge.limes.pink/api/server/qBqY5jKw3p?style=flat" /></a> <a class="reference external" href="https://colab.research.google.com/github/deepinv/deepinv/blob/gh-pages/auto_examples/_notebooks/basics/demo_quickstart.ipynb"><img alt="Open the quickstart in Colab" src="https://colab.research.google.com/assets/colab-badge.svg" /></a> <a class="reference external" href="https://www.youtube.com/&#64;deepinv"><img alt="Watch DeepInverse on YouTube" src="https://img.shields.io/badge/YouTube-deepinv-red?logo=youtube" /></a> <a class="reference external" href="https://doi.org/10.21105/joss.08923"><img alt="JOSS paper DOI: 10.21105/joss.08923" src="https://joss.theoj.org/papers/10.21105/joss.08923/status.svg" /></a></p>
+<img alt="DeepInverse workflow from acquisition and simulation to reconstruction and evaluation." class="align-center landing-abstract" src="_images/deepinv_schematic.png" />
+<section id="explore-the-library">
+<h2>Explore the library<a class="headerlink" href="#explore-the-library" title="Link to this heading">#</a></h2>
+<div class="sd-container-fluid sd-sphinx-override sd-mb-4 landing-features docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-2 sd-row-cols-md-3 sd-row-cols-lg-3 sd-g-3 sd-g-xs-3 sd-g-sm-3 sd-g-md-3 sd-g-lg-3 docutils">
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Imaging operators</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/physics/intro.html#physics-intro"><span class="std std-ref">Model acquisition and noise</span></a></p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Neural networks</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/reconstruction/introduction.html#reconstructors"><span class="std std-ref">Reconstructors</span></a> · <a class="reference internal" href="user_guide/reconstruction/denoisers.html#denoisers"><span class="std std-ref">Denoisers</span></a> · <a class="reference internal" href="user_guide/reconstruction/pretrained-models.html#pretrained-models"><span class="std std-ref">Pretrained models</span></a></p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Reconstruction algorithms</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/reconstruction/iterative.html#iterative"><span class="std std-ref">Plug-and-play</span></a> · <a class="reference internal" href="user_guide/reconstruction/optimization.html#optim"><span class="std std-ref">Optimization</span></a> · <a class="reference internal" href="user_guide/reconstruction/unfolded.html#unfolded"><span class="std std-ref">Unfolding</span></a></p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Training</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/training/trainer.html#trainer"><span class="std std-ref">Trainer</span></a> · <a class="reference internal" href="user_guide/training/loss.html#loss"><span class="std std-ref">Supervised and self-supervised losses</span></a></p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Sampling</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/reconstruction/sampling.html#sampling"><span class="std std-ref">MCMC and diffusion methods</span></a></p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Datasets</div>
+<p class="sd-card-text"><a class="reference internal" href="user_guide/training/datasets.html#datasets"><span class="std std-ref">Build, generate or use predefined datasets</span></a></p>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section id="get-started">
+<h2>Get started<a class="headerlink" href="#get-started" title="Link to this heading">#</a></h2>
+<p>Install the latest <strong>stable release</strong> of <code class="docutils literal notranslate"><span class="pre">deepinv</span></code> with Python 3.11 or
+higher:</p>
+<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-0" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-0-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pip" for="sd-tab-item-0">
+pip</label><div class="sd-tab-content docutils" id="sd-tab-item-0-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-1" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-1-content" class="sd-tab-label" data-sync-group="install" data-sync-id="conda" for="sd-tab-item-1">
+conda</label><div class="sd-tab-content docutils" id="sd-tab-item-1-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>conda<span class="w"> </span>install<span class="w"> </span>-c<span class="w"> </span>conda-forge<span class="w"> </span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-2" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-2-content" class="sd-tab-label" data-sync-group="install" data-sync-id="uv" for="sd-tab-item-2">
+uv</label><div class="sd-tab-content docutils" id="sd-tab-item-2-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-3" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-3-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pixi" for="sd-tab-item-3">
+pixi</label><div class="sd-tab-content docutils" id="sd-tab-item-3-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pixi<span class="w"> </span>init<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pixi<span class="w"> </span>add<span class="w"> </span>python
+pixi<span class="w"> </span>add<span class="w"> </span>--pypi<span class="w"> </span>deepinv
+</pre></div>
+</div>
+</div>
+</div>
+<details class="sd-sphinx-override sd-dropdown sd-card sd-mb-3">
+<summary class="sd-summary-title sd-card-header">
+<span class="sd-summary-text">Advanced install</span><span class="sd-summary-state-marker sd-summary-chevron-right"><svg version="1.1" width="1.5em" height="1.5em" class="sd-octicon sd-octicon-chevron-right" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.72 18.78a.75.75 0 0 1 0-1.06L14.44 12 8.72 6.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018l6.25 6.25a.75.75 0 0 1 0 1.06l-6.25 6.25a.75.75 0 0 1-1.06 0Z"></path></svg></span></summary><div class="sd-summary-content sd-card-body docutils">
+<p class="sd-card-text"><strong>Optional dependencies</strong></p>
+<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-4" name="sd-tab-set-1" type="radio">
+<label aria-controls="sd-tab-item-4-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pip" for="sd-tab-item-4">
+pip</label><div class="sd-tab-content docutils" id="sd-tab-item-4-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>deepinv<span class="o">[</span>dataset,denoisers,physics<span class="o">]</span>
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-5" name="sd-tab-set-1" type="radio">
+<label aria-controls="sd-tab-item-5-content" class="sd-tab-label" data-sync-group="install" data-sync-id="conda" for="sd-tab-item-5">
+conda</label><div class="sd-tab-content docutils" id="sd-tab-item-5-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>conda<span class="w"> </span>install<span class="w"> </span>-c<span class="w"> </span>conda-forge<span class="w"> </span>deepinv
+<span class="c1"># fallback to pip for optional dependencies</span>
+pip<span class="w"> </span>install<span class="w"> </span>deepinv<span class="o">[</span>dataset,denoisers,physics<span class="o">]</span>
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-6" name="sd-tab-set-1" type="radio">
+<label aria-controls="sd-tab-item-6-content" class="sd-tab-label" data-sync-group="install" data-sync-id="uv" for="sd-tab-item-6">
+uv</label><div class="sd-tab-content docutils" id="sd-tab-item-6-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>deepinv<span class="o">[</span>dataset,denoisers,physics<span class="o">]</span>
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-7" name="sd-tab-set-1" type="radio">
+<label aria-controls="sd-tab-item-7-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pixi" for="sd-tab-item-7">
+pixi</label><div class="sd-tab-content docutils" id="sd-tab-item-7-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pixi<span class="w"> </span>add<span class="w"> </span>--pypi<span class="w"> </span><span class="s2">"deepinv[dataset,denoisers,physics]"</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p class="sd-card-text"><strong>Latest nightly version</strong></p>
+<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-8" name="sd-tab-set-2" type="radio">
+<label aria-controls="sd-tab-item-8-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pip" for="sd-tab-item-8">
+pip</label><div class="sd-tab-content docutils" id="sd-tab-item-8-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-9" name="sd-tab-set-2" type="radio">
+<label aria-controls="sd-tab-item-9-content" class="sd-tab-label" data-sync-group="install" data-sync-id="conda" for="sd-tab-item-9">
+conda</label><div class="sd-tab-content docutils" id="sd-tab-item-9-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># requires pre-installing torch and torchvision with conda</span>
+pip<span class="w"> </span>install<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-10" name="sd-tab-set-2" type="radio">
+<label aria-controls="sd-tab-item-10-content" class="sd-tab-label" data-sync-group="install" data-sync-id="uv" for="sd-tab-item-10">
+uv</label><div class="sd-tab-content docutils" id="sd-tab-item-10-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-11" name="sd-tab-set-2" type="radio">
+<label aria-controls="sd-tab-item-11-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pixi" for="sd-tab-item-11">
+pixi</label><div class="sd-tab-content docutils" id="sd-tab-item-11-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pixi<span class="w"> </span>add<span class="w"> </span>--pypi<span class="w"> </span><span class="s2">"deepinv @ git+https://github.com/deepinv/deepinv.git"</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p class="sd-card-text"><strong>Update an existing installation</strong></p>
+<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-12" name="sd-tab-set-3" type="radio">
+<label aria-controls="sd-tab-item-12-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pip" for="sd-tab-item-12">
+pip</label><div class="sd-tab-content docutils" id="sd-tab-item-12-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span>--force-reinstall<span class="w"> </span>--no-deps<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-13" name="sd-tab-set-3" type="radio">
+<label aria-controls="sd-tab-item-13-content" class="sd-tab-label" data-sync-group="install" data-sync-id="conda" for="sd-tab-item-13">
+conda</label><div class="sd-tab-content docutils" id="sd-tab-item-13-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span>--force-reinstall<span class="w"> </span>--no-deps<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-14" name="sd-tab-set-3" type="radio">
+<label aria-controls="sd-tab-item-14-content" class="sd-tab-label" data-sync-group="install" data-sync-id="uv" for="sd-tab-item-14">
+uv</label><div class="sd-tab-content docutils" id="sd-tab-item-14-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--upgrade<span class="w"> </span>--force-reinstall<span class="w"> </span>--no-deps<span class="w"> </span>git+https://github.com/deepinv/deepinv.git#egg<span class="o">=</span>deepinv
+</pre></div>
+</div>
+</div>
+<input id="sd-tab-item-15" name="sd-tab-set-3" type="radio">
+<label aria-controls="sd-tab-item-15-content" class="sd-tab-label" data-sync-group="install" data-sync-id="pixi" for="sd-tab-item-15">
+pixi</label><div class="sd-tab-content docutils" id="sd-tab-item-15-content">
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pixi<span class="w"> </span>add<span class="w"> </span>--pypi<span class="w"> </span><span class="s2">"deepinv @ git+https://github.com/deepinv/deepinv.git"</span>
+</pre></div>
+</div>
+</div>
+</div>
+</div>
+</details><p>Check out our <a class="reference internal" href="auto_examples/basics/demo_quickstart.html"><span class="doc">5 minute quickstart tutorial</span></a>,
+our <a class="reference internal" href="auto_examples/index.html"><span class="doc">comprehensive examples</span></a>, or our
+<a class="reference internal" href="user_guide.html#user-guide"><span class="std std-ref">User Guide</span></a>.</p>
+</section>
+<section id="join-the-community">
+<h2>Join the community<a class="headerlink" href="#join-the-community" title="Link to this heading">#</a></h2>
+<div class="sd-container-fluid sd-sphinx-override sd-m-0 landing-community docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-1 sd-row-cols-md-3 sd-row-cols-lg-3 sd-g-2 sd-g-xs-2 sd-g-sm-2 sd-g-md-2 sd-g-lg-2 docutils">
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Looking for help ?</div>
+<p class="sd-card-text">Search or open a report in the
+<a class="reference external" href="https://github.com/deepinv/deepinv/issues">GitHub issue tracker</a>, or
+get in touch with the
+<a class="reference external" href="https://github.com/deepinv/deepinv/blob/main/MAINTAINERS.md">maintainers</a>.</p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Connect &amp; contribute</div>
+<p class="sd-card-text">Join the conversation on <a class="reference external" href="https://discord.gg/qBqY5jKw3p">Discord</a> or
+<a class="reference internal" href="contributing.html#contributing"><span class="std std-ref">contribute to DeepInverse</span></a>.</p>
+<p class="sd-card-text">Meet the <a class="reference internal" href="community.html#community"><span class="std std-ref">community</span></a>.</p>
+</div>
+</div>
+</div>
+<div class="sd-col sd-d-flex-row docutils">
+<div class="sd-card sd-sphinx-override sd-w-100 sd-shadow-sm docutils">
+<div class="sd-card-body docutils">
+<div class="sd-card-title sd-font-weight-bold docutils">
+Stay in the loop</div>
+<p class="sd-card-text">Release and feature updates.</p>
+<link rel="stylesheet" href="_static/subscribe/subscribe.css">
+<div id="subscribe-container"><div class="substack-clone-box"><div class="substack-clone-row">
+<input id="emailInput" type="email" placeholder="Type your email…" class="substack-clone-input" oninput="validateEmail()"/>
+<button id="subscribeBtn" class="substack-clone-button" disabled onclick="submitAndRedirect()">Subscribe to the newsletter</button>
+</div></div></div>
+<script src="_static/subscribe/subscribe.js"></script></div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section id="research-works-using-deepinverse">
+<h2>Research works using DeepInverse<a class="headerlink" href="#research-works-using-deepinverse" title="Link to this heading">#</a></h2>
+<div id="research-showcase" class="carousel slide landing-showcase"
+     data-bs-interval="false"
+     role="region" aria-roledescription="carousel" aria-label="Works using DeepInverse">
+<div class="carousel-indicators">
+<button type="button" data-bs-target="#research-showcase" data-bs-slide-to="0" class="active" aria-current="true" aria-label="Show PnPMass"></button>
+<button type="button" data-bs-target="#research-showcase" data-bs-slide-to="1" aria-label="Show Landsat restoration"></button>
+<button type="button" data-bs-target="#research-showcase" data-bs-slide-to="2" aria-label="Show passive cavitation imaging"></button>
+<button type="button" data-bs-target="#research-showcase" data-bs-slide-to="3" aria-label="Show PnP-Flow"></button>
+</div><div class="carousel-inner docutils container">
+<div class="carousel-item active docutils container">
+<div class="sd-container-fluid sd-sphinx-override sd-m-0 docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-1 sd-row-cols-md-2 sd-row-cols-lg-2 sd-g-3 sd-g-xs-3 sd-g-sm-3 sd-g-md-3 sd-g-lg-3 docutils">
+<div class="sd-col sd-d-flex-column docutils">
+<img alt="Weak-lensing mass maps reconstructed with MMGAN, DeepMass, PnPMass, and resolved PnPMass" class="landing-showcase-image" src="_images/pnpmass.png" />
+</div>
+<div class="sd-col sd-d-flex-column docutils">
+<p class="rubric"><a class="reference external" href="https://doi.org/10.1051/0004-6361/202557652">A plug-and-play approach with fast uncertainty quantification for weak-lensing mass mapping</a></p>
+<p>Hubert Leterme et al.</p>
+<p><em>Astronomy &amp; Astrophysics</em>, 2026</p>
+<p><a class="sd-sphinx-override sd-btn sd-text-wrap sd-btn-outline-secondary reference external" href="https://github.com/hubert-leterme/weaklensing_uq"><span><svg version="1.1" width="1.0em" height="1.0em" class="sd-octicon sd-octicon-mark-github" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"></path></svg> Code on GitHub</span></a></p>
+</div>
+</div>
+</div>
+</div>
+<div class="carousel-item docutils container">
+<div class="sd-container-fluid sd-sphinx-override sd-m-0 docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-1 sd-row-cols-md-2 sd-row-cols-lg-2 sd-g-3 sd-g-xs-3 sd-g-sm-3 sd-g-md-3 sd-g-lg-3 docutils">
+<div class="sd-col sd-d-flex-column docutils">
+<img alt="Sentinel references, synthetic Landsat observations, and Landsat reconstructions produced with bicubic interpolation, SwinIR, and plug-and-play reconstruction" class="landing-showcase-image" src="_images/landsat.png" />
+</div>
+<div class="sd-col sd-d-flex-column docutils">
+<p class="rubric"><a class="reference external" href="https://arxiv.org/abs/2603.01868">Plug-and-play forward backward algorithm to restore Landsat images: A preliminary step to uncover the history of surface waters</a></p>
+<p>Pierre Audisio et al.</p>
+<p><em>ICASSP</em>, 2026</p>
+</div>
+</div>
+</div>
+</div>
+<div class="carousel-item docutils container">
+<div class="sd-container-fluid sd-sphinx-override sd-m-0 docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-1 sd-row-cols-md-2 sd-row-cols-lg-2 sd-g-3 sd-g-xs-3 sd-g-sm-3 sd-g-md-3 sd-g-lg-3 docutils">
+<div class="sd-col sd-d-flex-column docutils">
+<img alt="Passive cavitation maps reconstructed with DAS, CMF-spTV, and CMF-DEQ" class="landing-showcase-image" src="_images/ultrasound.png" />
+</div>
+<div class="sd-col sd-d-flex-column docutils">
+<p class="rubric"><a class="reference external" href="https://doi.org/10.1109/ISBI61048.2026.11515999">Introduction of a Learned Prior to Passive Cavitation Imaging</a></p>
+<p>Célestine Lachambre et al.</p>
+<p><em>ISBI</em>, 2026</p>
+</div>
+</div>
+</div>
+</div>
+<div class="carousel-item docutils container">
+<div class="sd-container-fluid sd-sphinx-override sd-m-0 docutils">
+<div class="sd-row sd-row-cols-1 sd-row-cols-xs-1 sd-row-cols-sm-1 sd-row-cols-md-2 sd-row-cols-lg-2 sd-g-3 sd-g-xs-3 sd-g-sm-3 sd-g-md-3 sd-g-lg-3 docutils">
+<div class="sd-col sd-d-flex-column docutils">
+<img alt="Image restoration results comparing PnP-Flow with PnP-Diff, PnP-GS, OT-ODE, D-Flow, and Flow-Priors" class="landing-showcase-image" src="_images/pnpflow.png" />
+</div>
+<div class="sd-col sd-d-flex-column docutils">
+<p class="rubric"><a class="reference external" href="https://openreview.net/forum?id=5AtHrq3B5R">PnP-Flow: Plug-and-Play Image Restoration with Flow Matching</a></p>
+<p>Ségolène Martin et al.</p>
+<p><em>ICLR</em>, 2025</p>
+<p><a class="sd-sphinx-override sd-btn sd-text-wrap sd-btn-outline-secondary reference external" href="https://github.com/annegnx/PnP-Flow"><span><svg version="1.1" width="1.0em" height="1.0em" class="sd-octicon sd-octicon-mark-github" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"></path></svg> Code on GitHub</span></a></p>
+</div>
+</div>
+</div>
+</div>
+</div>
+<button class="carousel-control-prev" type="button" data-bs-target="#research-showcase" data-bs-slide="prev">
+<span class="carousel-control-prev-icon" aria-hidden="true"></span>
+<span class="visually-hidden">Previous work</span>
+</button>
+<button class="carousel-control-next" type="button" data-bs-target="#research-showcase" data-bs-slide="next">
+<span class="carousel-control-next-icon" aria-hidden="true"></span>
+<span class="visually-hidden">Next work</span>
+</button>
+</div>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    new bootstrap.Carousel("#research-showcase", {interval: false});
+});
+</script><div class="sd-mt-3 docutils container">
+<p class="sd-text-center"><a class="sd-sphinx-override sd-btn sd-text-wrap sd-btn-outline-secondary reference external" href="https://scholar.google.com/scholar?hl=en&amp;as_sdt=2005&amp;sciodt=0,5&amp;cites=2339544645882267464,1679399233449144578&amp;scipsc=&amp;q=&amp;scisbd=1"><span>See more papers using DeepInverse</span></a></p>
+</div>
+<p class="sd-mt-4">If you used DeepInverse in your research, we would love to showcase your work and share it with the community:</p>
+<p class="sd-text-center"><a class="sd-sphinx-override sd-btn sd-text-wrap sd-btn-primary reference external" href="https://github.com/deepinv/deepinv/issues/new?template=paper-showcase.yml"><span>Submit your paper</span></a></p>
+</section>
+<section id="contributing">
+<h2>Contributing<a class="headerlink" href="#contributing" title="Link to this heading">#</a></h2>
+<p>DeepInverse is a <a class="reference internal" href="community.html#community"><span class="std std-ref">community-driven project</span></a> and we encourage contributions of all forms.
+We are building a comprehensive library of inverse problems and deep learning,
+and we need your help to get there!</p>
+<p>Interested? <a class="reference internal" href="contributing.html#contributing"><span class="std std-ref">Check out how you can contribute</span></a>!</p>
+</section>
+<section id="citation">
+<h2>Citation<a class="headerlink" href="#citation" title="Link to this heading">#</a></h2>
+<p>If you use DeepInverse in your research, please cite <a class="reference external" href="https://joss.theoj.org/papers/10.21105/joss.08923">our paper on JOSS</a>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>@article<span class="o">{</span>tachella2025deepinverse,
+<span class="w">    </span><span class="nv">title</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span>DeepInverse:<span class="w"> </span>A<span class="w"> </span>Python<span class="w"> </span>package<span class="w"> </span><span class="k">for</span><span class="w"> </span>solving<span class="w"> </span>imaging<span class="w"> </span>inverse<span class="w"> </span>problems<span class="w"> </span>with<span class="w"> </span>deep<span class="w"> </span>learning<span class="o">}</span>,
+<span class="w">    </span><span class="nv">journal</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span>Journal<span class="w"> </span>of<span class="w"> </span>Open<span class="w"> </span>Source<span class="w"> </span>Software<span class="o">}</span>,
+<span class="w">    </span><span class="nv">doi</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span><span class="m">10</span>.21105/joss.08923<span class="o">}</span>,
+<span class="w">    </span><span class="nv">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span>https://doi.org/10.21105/joss.08923<span class="o">}</span>,
+<span class="w">    </span><span class="nv">year</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span><span class="m">2025</span><span class="o">}</span>,
+<span class="w">    </span><span class="nv">publisher</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span>The<span class="w"> </span>Open<span class="w"> </span>Journal<span class="o">}</span>,
+<span class="w">    </span><span class="nv">volume</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span><span class="m">10</span><span class="o">}</span>,
+<span class="w">    </span><span class="nv">number</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span><span class="m">115</span><span class="o">}</span>,
+<span class="w">    </span><span class="nv">pages</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span><span class="m">8923</span><span class="o">}</span>,
+<span class="w">    </span><span class="nv">author</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">{</span>Tachella,<span class="w"> </span>Julián<span class="w"> </span>and<span class="w"> </span>Terris,<span class="w"> </span>Matthieu<span class="w"> </span>and<span class="w"> </span>Hurault,<span class="w"> </span>Samuel<span class="w"> </span>and<span class="w"> </span>Wang,<span class="w"> </span>Andrew<span class="w"> </span>and<span class="w"> </span>Davy,<span class="w"> </span>Leo<span class="w"> </span>and<span class="w"> </span>Scanvic,<span class="w"> </span>Jérémy<span class="w"> </span>and<span class="w"> </span>Sechaud,<span class="w"> </span>Victor<span class="w"> </span>and<span class="w"> </span>Vo,<span class="w"> </span>Romain<span class="w"> </span>and<span class="w"> </span>Moreau,<span class="w"> </span>Thomas<span class="w"> </span>and<span class="w"> </span>Davies,<span class="w"> </span>Thomas<span class="w"> </span>and<span class="w"> </span>Chen,<span class="w"> </span>Dongdong<span class="w"> </span>and<span class="w"> </span>Laurent,<span class="w"> </span>Nils<span class="w"> </span>and<span class="w"> </span>Monroy,<span class="w"> </span>Brayan<span class="w"> </span>and<span class="w"> </span>Dong,<span class="w"> </span>Jonathan<span class="w"> </span>and<span class="w"> </span>Hu,<span class="w"> </span>Zhiyuan<span class="w"> </span>and<span class="w"> </span>Nguyen,<span class="w"> </span>Minh-Hai<span class="w"> </span>and<span class="w"> </span>Sarron,<span class="w"> </span>Florian<span class="w"> </span>and<span class="w"> </span>Weiss,<span class="w"> </span>Pierre<span class="w"> </span>and<span class="w"> </span>Escande,<span class="w"> </span>Paul<span class="w"> </span>and<span class="w"> </span>Massias,<span class="w"> </span>Mathurin<span class="w"> </span>and<span class="w"> </span>Modrzyk,<span class="w"> </span>Thibaut<span class="w"> </span>and<span class="w"> </span>Levac,<span class="w"> </span>Brett<span class="w"> </span>and<span class="w"> </span>Liaudat,<span class="w"> </span>Tobías<span class="w"> </span>I.<span class="w"> </span>and<span class="w"> </span>Song,<span class="w"> </span>Maxime<span class="w"> </span>and<span class="w"> </span>Hertrich,<span class="w"> </span>Johannes<span class="w"> </span>and<span class="w"> </span>Neumayer,<span class="w"> </span>Sebastian<span class="w"> </span>and<span class="w"> </span>Schramm,<span class="w"> </span>Georg<span class="o">}</span>,
+<span class="o">}</span>
+</pre></div>
+</div>
+</section>
+</section>
+
+
+                </article>
+              
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="right-next"
+       href="quickstart.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">Quickstart</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="copyright">
+    
+      © Copyright deepinverse contributors 2026.
+      <br/>
+    
+  </p>
+</div>
+      
+        <div class="footer-item">
+
+  <p class="sphinx-version">
+    Created using <a href="https://www.sphinx-doc.org/">Sphinx</a> 9.1.1.
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>

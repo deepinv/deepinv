@@ -1,0 +1,9 @@
+﻿lsmr
+====
+
+.. currentmodule:: deepinv.optim.linear
+
+.. autofunction:: lsmr
+
+.. minigallery:: deepinv.optim.linear.lsmr
+    :add-heading: Examples using ``lsmr``:

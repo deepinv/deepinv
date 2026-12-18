@@ -1,0 +1,33 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Physics](https://deepinv.org/auto_examples/physics/index.html.md): Main documentation page
+- [Tour of forward sensing operators](https://deepinv.org/auto_examples/physics/demo_physics_tour.html.md): This example provides a tour of some of the forward operators implemented in DeepInverse.
+- [Tour of blur operators](https://deepinv.org/auto_examples/physics/demo_blur_tour.html.md): This example provides a tour of 2D blur operators in DeepInverse.
+- [Tour of MRI functionality in DeepInverse](https://deepinv.org/auto_examples/physics/demo_mri_tour.html.md): This example presents the various datasets, forward physics and models
+- [Tour of ultrafast ultrasound in DeepInverse](https://deepinv.org/auto_examples/physics/demo_ultrasound_tour.html.md): This example presents the plane-wave ultrafast ultrasound forward physics (deepinv.physics.Ultrasoun...
+- [Spectral Methods for Non-Circular Deblurring with Liu-Jia Padding](https://deepinv.org/auto_examples/physics/demo_liu_jia_padding.html.md): Real-world blurry images have decorrelated opposite boundaries, unlike images synthetically
+- [Positron emission tomography (PET) in 2D](https://deepinv.org/auto_examples/physics/demo_pet2d.html.md): This demo shows how to define a PET scanner, simulate measurements with and without
+- [3D diffraction PSF](https://deepinv.org/auto_examples/physics/demo_microscopy_3d.html.md): This example provides a tour of 3D blur operators in the library.
+- [Pattern Ordering in a Compressive Single Pixel Camera](https://deepinv.org/auto_examples/physics/demo_spc.html.md): This demo illustrates the impact of different Hadamard pattern ordering algorithms in the Single Pix...
+- [Poisson-Gaussian Denoising with the Generalized Anscombe Transform](https://deepinv.org/auto_examples/physics/demo_anscombe.html.md): This example demonstrates how to denoise images corrupted by
+- [Motion simulation and motion-compensated reconstruction](https://deepinv.org/auto_examples/physics/demo_motion_mri.html.md): Many imaging modalities are not acquired all at once but sequentially in “shots”, e.g. kspace lines ...
+- [Random phase retrieval and reconstruction methods.](https://deepinv.org/auto_examples/physics/demo_phase_retrieval.html.md): This example shows how to create a random phase retrieval operator and generate phaseless measuremen...
+- [Positron emission tomography (PET) in 3D](https://deepinv.org/auto_examples/physics/demo_pet3d.html.md): This demo shows how to define a PET scanner, simulate measurements with and without
+- [Single photon lidar operator for depth ranging.](https://deepinv.org/auto_examples/physics/demo_lidar.html.md): In this example we show how to use the deepinv.physics.SinglePhotonLidar forward model.
+- [Spatial unwrapping and modulo imaging](https://deepinv.org/auto_examples/physics/demo_spatial_unwrapping.html.md): This demo shows the use of the deepinv.physics.SpatialUnwrapping forward model and the deepinv.optim...
+- [Ptychography phase retrieval](https://deepinv.org/auto_examples/physics/demo_ptychography.html.md): Ptychography is a coherent imaging technique for recovering a complex-valued
+- [Inverse scattering problem](https://deepinv.org/auto_examples/physics/demo_scattering.html.md): In this example we show how to use the deepinv.physics.Scattering forward model.
+- [2D PET reconstruction with the Brainweb dataset](https://deepinv.org/auto_examples/physics/demo_pet_brainweb_2d.html.md): This example reconstructs a 2D slice from the BrainWeb https://github.com/casperdcl/brainweb positro...
+- [Remote sensing with satellite images](https://deepinv.org/auto_examples/physics/demo_remote_sensing.html.md): In this example we demonstrate remote sensing inverse problems for multispectral satellite imaging.
+- [3D PET reconstruction with the Brainweb dataset](https://deepinv.org/auto_examples/physics/demo_pet_brainweb_3d.html.md): This example reconstructs a volume from the BrainWeb https://github.com/casperdcl/brainweb
+- [Multi-distance Fresnel phase retrieval](https://deepinv.org/auto_examples/physics/demo_fresnel_phase_retrieval.html.md): This example reconstructs projected phase from preprocessed
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

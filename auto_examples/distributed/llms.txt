@@ -1,0 +1,17 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Distributed Computing](https://deepinv.org/auto_examples/distributed/index.html.md): Main documentation page
+- [Distributed Denoiser with Image Tiling](https://deepinv.org/auto_examples/distributed/demo_denoiser_distributed.html.md): In many imaging problems, the data to be processed can be very large, making it challenging to fit t...
+- [Distributed Physics Operators](https://deepinv.org/auto_examples/distributed/demo_physics_distributed.html.md): Many large-scale imaging problems involve operators that can be naturally decomposed as a stack of
+- [Distributed Plug-and-Play (PnP) Reconstruction](https://deepinv.org/auto_examples/distributed/demo_pnp_distributed.html.md): Many large-scale imaging problems involve operators that can be naturally decomposed as a stack of
+- [Distributed Training of Unfolded Networks](https://deepinv.org/auto_examples/distributed/demo_unrolled_distributed.html.md): In many large-scale imaging problems, the size of the image/volume to reconstruct is very large, mak...
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

@@ -1,0 +1,20 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Models](https://deepinv.org/auto_examples/models/index.html.md): Main documentation page
+- [Inference and fine-tune a foundation model](https://deepinv.org/auto_examples/models/demo_foundation_model.html.md): This example shows how to perform inference on and fine-tune the Reconstruct Anything Model (RAM) fo...
+- [Training a reconstruction model](https://deepinv.org/auto_examples/models/demo_training.html.md): This example provides a very simple quick start introduction to training reconstruction networks wit...
+- [Benchmarking pretrained denoisers](https://deepinv.org/auto_examples/models/demo_denoiser_tour.html.md): This example provides a tour of the denoisers in DeepInverse.
+- [Super-resolution with SRResNet](https://deepinv.org/auto_examples/models/demo_super_resolution.html.md): Single-image super-resolution (SISR) is the inverse problem of recovering a
+- [Wiener deconvolution with frequency-dependent regularization](https://deepinv.org/auto_examples/models/demo_wiener_deconvolution.html.md): Deblurring is the inverse problem of recovering an image $x$ from a blurred
+- [Reconstruct undersampled k-space for cardiac and brain MRI](https://deepinv.org/auto_examples/models/demo_mri_pretrained.html.md): This demo reconstructs undersampled k-space data for 2D cardiac and brain MRI on:
+- [Reconstruct prospectively-undersampled raw multicoil MRI](https://deepinv.org/auto_examples/models/demo_prospective_mri.html.md): This example reconstructs real prospectively undersampled multicoil brain k-space from Yu et al.1.
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.
