@@ -134,6 +134,13 @@ Adds a 🚀 reaction to the triggering comment as acknowledgement.
 
 ---
 
+### `ai-review.yml` — AI Review
+**Trigger:** A `/ai-review` comment on a PR by a maintainer (`OWNER`, `MEMBER` or `COLLABORATOR`).
+
+Runs Claude on the PR using the instructions in `.claude/skills/ai-review/SKILL.md` (review procedure plus a compressed copy of the contributing guidelines). Posts inline comments for confident findings and one summary comment, starting with an "AI REVIEW - SOME SUGGESTIONS MIGHT BE WRONG" banner, with a guidelines checklist and the status of previous reviewer comments. Checks out the default branch only, so PR code is never executed. Requires the `CLAUDE_CODE_OAUTH_TOKEN` secret. Adds a 👀 reaction to the triggering comment as acknowledgement.
+
+---
+
 ### `check_citation.yml` — CITATION.cff
 **Trigger:** Pushes that modify `CITATION.cff`, or manual dispatch.
 
