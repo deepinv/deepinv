@@ -536,13 +536,12 @@ class GammaNoise(NoiseModel):
     Distribution for modelling speckle noise (e.g. SAR images),
     where :math:`\ell>0` controls the noise level (smaller values correspond to higher noise).
 
-    .. warning:: This noise model does not support the random number generator.
-
     :param float, torch.Tensor l: noise level.
+    :param torch.Generator, None rng: (optional) a pseudorandom random number generator for the parameter generation.
     """
 
-    def __init__(self, l=1.0):
-        super().__init__(rng=None)
+    def __init__(self, l=1.0, rng: torch.Generator = None):
+        super().__init__(rng=rng)
         if isinstance(l, int):
             l = float(l)
         self.register_buffer("l", self._float_to_tensor(l))
@@ -553,16 +552,26 @@ class GammaNoise(NoiseModel):
 
         :param torch.Tensor x: measurements
         :param None, float, torch.Tensor l: noise level. If not None, it will overwrite the current noise level.
+        :param int, None seed: the seed for the random number generator.
         :returns: noisy measurements
         """
         self.update_parameters(l=l, **kwargs)
+        self.rng_manual_seed(seed)
         if torch.any(self.l <= 0):
             raise ValueError("Gamma noise level must be positive.")
         if torch.any(x <= 0):
             raise ValueError("Input tensor for Gamma noise must be strictly positive.")
         self.to(x.device)
         d = torch.distributions.gamma.Gamma(self.l, self.l / x)
-        return d.sample()
+        if self.rng is None:
+            return d.sample()
+        devices = [x.device] if x.is_cuda else []
+        sample_seed = int(torch.randint(0, 2**31 - 1, (1,), generator=self.rng, device=self.rng.device).item())
+        with torch.random.fork_rng(devices=devices):
+            torch.manual_seed(sample_seed)
+            if x.is_cuda:
+                torch.cuda.manual_seed(sample_seed)
+            return d.sample()
 
 
 class PoissonGaussianNoise(NoiseModel):
@@ -866,29 +875,30 @@ class FisherTippettNoise(NoiseModel):
 
     Distribution for modelling the noise of log-intensities images in SAR imaging.
 
-    .. warning:: This noise model does not support the random number generator.
-
     :param float, torch.Tensor l: noise level.
+    :param torch.Generator, None rng: (optional) a pseudorandom random number generator for the parameter generation.
     """
 
-    def __init__(self, l=1.0):
-        super().__init__(rng=None)
+    def __init__(self, l=1.0, rng: torch.Generator = None):
+        super().__init__(rng=rng)
         if isinstance(l, int):
             l = float(l)
         self.register_buffer("l", self._float_to_tensor(l))
 
-    def forward(self, x, l=None, **kwargs):
+    def forward(self, x, l=None, seed: int = None, **kwargs):
         r"""
         Adds the noise to measurements x
 
         :param torch.Tensor x: measurements (log-intensities)
         :param None, float, torch.Tensor l: noise level. If not None, it will overwrite the current noise level.
+        :param int, None seed: the seed for the random number generator.
         :returns: noisy measurements (log-intensities)
         """
         self.update_parameters(l=l, **kwargs)
+        self.rng_manual_seed(seed)
         self.to(x.device)
         x = torch.exp(x)
-        gamma = GammaNoise(self.l)
+        gamma = GammaNoise(self.l, rng=self.rng)
         return torch.log(gamma(x))
 
 
