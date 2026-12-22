@@ -1106,6 +1106,7 @@ class PatchNR(Prior):
         device="cpu",
     ):
         super(PatchNR, self).__init__()
+        self.patch_size = patch_size
         if normalizing_flow is None:
             dimension = patch_size**2 * channels
 
@@ -1153,6 +1154,10 @@ class PatchNR(Prior):
         :param torch.Tensor x: Variable :math:`x` at which the prior is computed.
         :return: (:class:`torch.Tensor`) prior :math:`g(x)`.
         """
+        if x.ndim == 4:
+            patches = torch.nn.functional.unfold(x, kernel_size=self.patch_size)
+            # (B, C * patch_size^2, n_patches) -> (B, n_patches, C * patch_size^2)
+            x = patches.transpose(1, 2).contiguous()
         B, n_patches = x.shape[0:2]
         latent_x, logdet = self.normalizing_flow(x.view(B * n_patches, -1))
         logpz = 0.5 * torch.sum(latent_x.view(B, n_patches, -1) ** 2, -1)
