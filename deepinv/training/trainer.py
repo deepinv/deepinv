@@ -286,7 +286,7 @@ class Trainer:
         torch.optim.lr_scheduler.LRScheduler
         | torch.optim.lr_scheduler.ReduceLROnPlateau
         | None
-    ) = None,
+    ) = None
     online_measurements: bool = False
     physics_generator: PhysicsGenerator | list[PhysicsGenerator] = None
     loop_random_online_physics: bool = False
