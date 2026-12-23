@@ -1,4 +1,5 @@
 from __future__ import annotations
+import inspect
 from typing import Callable
 
 import torch
@@ -63,6 +64,23 @@ class Metric(Module):
         self.train_loss = train_loss
         self.complex_abs = complex_abs  # NOTE assumes C in dim=1
         self._metric = metric
+        # When wrapping functions, only forward the kwargs it accepts
+        if metric is not None:
+            params = inspect.signature(metric).parameters.values()
+            if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+                self._metric_kwarg_names = None
+            else:
+                self._metric_kwarg_names = {
+                    p.name
+                    for p in params
+                    if p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    )
+                }
+        else:
+            self._metric_kwarg_names = None
         self.center_crop = center_crop
 
         if isinstance(center_crop, tuple):
@@ -182,6 +200,8 @@ class Metric(Module):
 
         :return torch.Tensor: calculated unreduced metric of shape ``(B,)``.
         """
+        if self._metric_kwarg_names is not None:
+            kwargs = {k: v for k, v in kwargs.items() if k in self._metric_kwarg_names}
         return self._metric(x_net, x, *args, **kwargs)
 
     def invert_metric(self, m: Tensor):
@@ -228,6 +248,10 @@ class Metric(Module):
         # Apply center crop before normalization
         x_net = self._apply_center_crop(x_net)
         x = self._apply_center_crop(x)
+        # Crop any mask keyword arguments (e.g. mask) consistently with the inputs
+        for key in ("mask",):
+            if isinstance(kwargs.get(key), Tensor):
+                kwargs[key] = self._apply_center_crop(kwargs[key])
 
         if self.norm_inputs == "standardize":
             if x_net is None or x is None:

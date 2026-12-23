@@ -54,8 +54,10 @@ class MAE(Metric):
         If negative (or zero) values are passed, cropping will be done by removing `center_crop` pixels from the borders (useful when tensors vary in size across the dataset).
     """
 
-    def metric(self, x_net: Tensor, x: Tensor, *args, **kwargs) -> Tensor:
-        return cal_mae(x_net, x)
+    def metric(
+        self, x_net: Tensor, x: Tensor, mask: Tensor = None, *args, **kwargs
+    ) -> Tensor:
+        return cal_mae(x_net, x, mask=mask)
 
 
 class MSE(Metric):
@@ -92,8 +94,10 @@ class MSE(Metric):
         If negative (or zero) values are passed, cropping will be done by removing `center_crop` pixels from the borders (useful when tensors vary in size across the dataset).
     """
 
-    def metric(self, x_net: Tensor, x: Tensor, *args, **kwargs) -> Tensor:
-        return cal_mse(x_net, x)
+    def metric(
+        self, x_net: Tensor, x: Tensor, mask: Tensor = None, *args, **kwargs
+    ) -> Tensor:
+        return cal_mse(x_net, x, mask=mask)
 
 
 class NMSE(MSE):
@@ -326,7 +330,9 @@ class PSNR(Metric):
         self.min_pixel = min_pixel
         self.lower_better = False
 
-    def metric(self, x_net: Tensor, x: Tensor, *args, **kwargs) -> Tensor:
+    def metric(
+        self, x_net: Tensor, x: Tensor, mask: Tensor = None, *args, **kwargs
+    ) -> Tensor:
         max_pixel = (
             self.max_pixel
             if self.max_pixel is not None
@@ -337,7 +343,7 @@ class PSNR(Metric):
             if self.min_pixel is not None
             else x.amin(dim=tuple(range(1, x.ndim)))
         )
-        return cal_psnr(x_net, x, max_pixel=max_pixel, min_pixel=min_pixel)
+        return cal_psnr(x_net, x, max_pixel=max_pixel, min_pixel=min_pixel, mask=mask)
 
 
 class SNR(Metric):

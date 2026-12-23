@@ -243,8 +243,9 @@ dinv.utils.plot(
 
 class ScaledTrainer(dinv.Trainer):
     def get_samples(self, iterators, g):
-        x, y, physics = super().get_samples(iterators, g)
-        return x, y / physics.operator_norm, physics
+        out = super().get_samples(iterators, g)
+        out["y"] = out["y"] / out["physics"].operator_norm
+        return out
 
 
 ScaledTrainer(

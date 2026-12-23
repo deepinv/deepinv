@@ -1,6 +1,16 @@
 import torch
 
 
+def _broadcast_mask(mask: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    """Cast mask to the input dtype and broadcast it to the input shape."""
+    try:
+        return torch.broadcast_to(mask.to(a.dtype), a.shape)
+    except RuntimeError:
+        raise ValueError(
+            f"mask of shape {tuple(mask.shape)} is not broadcastable to input of shape {tuple(a.shape)}."
+        )
+
+
 def norm(a: torch.Tensor) -> torch.Tensor:
     """Computes the L2 norm i.e. root sum of squares"""
     return torch.linalg.vector_norm(a, dim=(-1, -2), keepdim=True)
@@ -11,6 +21,7 @@ def cal_psnr(
     b: torch.Tensor,
     max_pixel: float = 1.0,
     min_pixel: float = 0.0,
+    mask: torch.Tensor = None,
 ) -> torch.Tensor:
     r"""
     Computes the peak signal-to-noise ratio (PSNR).
@@ -21,7 +32,9 @@ def cal_psnr(
     :param float min_pixel: minimum pixel value
     """
     with torch.no_grad():
-        psnr = -10.0 * torch.log10(cal_mse(a, b) / (max_pixel - min_pixel) ** 2 + 1e-8)
+        psnr = -10.0 * torch.log10(
+            cal_mse(a, b, mask=mask) / (max_pixel - min_pixel) ** 2 + 1e-8
+        )
     return psnr
 
 
@@ -53,11 +66,25 @@ def signal_noise_ratio(x_hat: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return 20 * torch.log10(sqrt_snr)
 
 
-def cal_mse(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def cal_mse(
+    a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None
+) -> torch.Tensor:
     """Computes the mean squared error (MSE)"""
-    return (a - b).abs().pow(2).mean(dim=tuple(range(1, a.ndim)), keepdim=False)
+    dims = tuple(range(1, a.ndim))
+    if mask is None:
+        return (a - b).abs().pow(2).mean(dim=dims, keepdim=False)
+    mask = _broadcast_mask(mask, a)
+    denom = mask.sum(dim=dims).clamp(min=torch.finfo(a.dtype).eps)
+    return ((a - b).pow(2) * mask).sum(dim=dims) / denom
 
 
-def cal_mae(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def cal_mae(
+    a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor = None
+) -> torch.Tensor:
     """Computes the mean absolute error (MAE)"""
-    return (a - b).abs().mean(dim=tuple(range(1, a.ndim)), keepdim=False)
+    dims = tuple(range(1, a.ndim))
+    if mask is None:
+        return (a - b).abs().mean(dim=dims, keepdim=False)
+    mask = _broadcast_mask(mask, a)
+    denom = mask.sum(dim=dims).clamp(min=torch.finfo(a.dtype).eps)
+    return ((a - b).abs() * mask).sum(dim=dims) / denom
