@@ -565,3 +565,28 @@ def test_liu_jia_pad(shape, padding):
 
     center = y[..., pad_h : pad_h + H, pad_w : pad_w + W]
     assert torch.equal(center, x)
+
+
+def test_rotate_adjoint(device, rng):
+    # Tests that rotate_adjoint is the exact transpose of rotate and differentiable.
+    n, n_view = 16, 4
+    theta = (
+        2 * torch.pi * torch.arange(n_view, device=device, dtype=torch.float64) / n_view
+    )
+    grid = dF.rotate_grid(n, theta)
+    x = torch.randn(n_view, 1, n, n, device=device, generator=rng)
+    y = torch.randn_like(x)
+
+    lhs = (dF.rotate(x, grid) * y).sum()
+    rhs = (x * dF.rotate_adjoint(y, grid)).sum()
+    assert torch.allclose(lhs, rhs, rtol=1e-4, atol=1e-4)
+
+    # rotate_adjoint is differentiable: its backward is rotate (transpose of transpose)
+    yg = y.clone().requires_grad_(True)
+    (dF.rotate_adjoint(yg, grid) * x).sum().backward()
+    assert torch.allclose(yg.grad, dF.rotate(x, grid), rtol=1e-4, atol=1e-4)
+
+    grid64 = dF.rotate_grid(n, theta, dtype=torch.float64)
+    assert torch.autograd.gradcheck(
+        lambda t: dF.rotate_adjoint(t, grid64), (y.double().requires_grad_(True),)
+    )
