@@ -31,6 +31,7 @@ MODEL_LIST_1_CHANNEL = [
     "deal",
     "ffdnet",
     "mprnet",
+    "nafnet",
 ]
 MODEL_LIST = MODEL_LIST_1_CHANNEL + [
     "bm3d",
@@ -172,6 +173,14 @@ def choose_denoiser(name, imsize):
             scale_orsnetfeats=10,
             scale_unetfeats=10,
             num_cab=1,
+        )
+    elif name == "nafnet":
+        out = dinv.models.NAFNet(
+            img_channel=imsize[0],
+            width=8,
+            middle_blk_num=1,
+            enc_blk_nums=[1, 1],
+            dec_blk_nums=[1, 1],
         )
     else:
         raise Exception("Unknown denoiser")
@@ -426,6 +435,28 @@ def test_restormer_reflect_padding(device):
         ref = model.forward_restormer(padded)[..., :h, :w]
     assert out.shape == x.shape
     assert torch.allclose(out, ref, atol=1e-5)
+
+
+@pytest.mark.parametrize("pretrained", ["deblurring", "denoising"])
+def test_nafnet_pretrained(pretrained, device):
+    arch = {
+        "deblurring": {
+            "middle_blk_num": 1,
+            "enc_blk_nums": [1, 1, 1, 28],
+            "dec_blk_nums": [1, 1, 1, 1],
+        },
+        "denoising": {
+            "middle_blk_num": 12,
+            "enc_blk_nums": [2, 2, 4, 8],
+            "dec_blk_nums": [2, 2, 2, 2],
+        },
+    }[pretrained]
+    model = dinv.models.NAFNet(width=32, pretrained=pretrained, device=device, **arch)
+    assert not model.training
+    x = torch.rand((1, 3, 64, 64), device=device)
+    with torch.no_grad():
+        out = model(x)
+    assert out.shape == x.shape
 
 
 @pytest.mark.parametrize("denoiser", MODEL_LIST)
