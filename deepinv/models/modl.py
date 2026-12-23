@@ -1,4 +1,6 @@
 from __future__ import annotations
+import warnings
+
 from torch.nn import Module
 
 from deepinv.optim.prior import PnP
@@ -18,6 +20,7 @@ class MoDL(BaseOptim):
 
     :param Denoiser, torch.nn.Module denoiser: backbone denoiser model. If ``None``, uses :class:`deepinv.models.DnCNN`
     :param int num_iter: number of unfolded layers ("cascades"), defaults to 3.
+    :param bool apply_denoiser_first: if ``True`` (default), the denoiser is applied before the data consistency step in each cascade, as in the original MoDL paper. If ``False``, the data consistency step is applied first.
 
     """
 
@@ -25,7 +28,15 @@ class MoDL(BaseOptim):
         self,
         denoiser: Denoiser | Module = None,
         num_iter: int = 3,
+        apply_denoiser_first: bool = None,
     ):
+        if apply_denoiser_first is None:  # pragma: no cover
+            apply_denoiser_first = True
+            warnings.warn(
+                "MoDL now applies the denoiser before the data consistency term, as in the original work. "
+                "To get the behavior from previous deepinv versions, set apply_denoiser_first=False."
+            )
+
         # Select the data fidelity term
         data_fidelity = L2()
 
@@ -63,7 +74,7 @@ class MoDL(BaseOptim):
 
         # Define the unfolded trainable model.
         super(MoDL, self).__init__(
-            HQSIteration(),
+            HQSIteration(g_first=apply_denoiser_first),
             max_iter=num_iter,
             trainable_params=trainable_params,
             data_fidelity=data_fidelity,

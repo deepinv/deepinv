@@ -1,9 +1,14 @@
-.. image:: https://github.com/deepinv/deepinv/raw/main/docs/source/figures/deepinv_logolarge.png
+.. image:: https://github.com/deepinv/deepinv/raw/main/docs/source/figures/deepinv_logolarge.png#gh-light-mode-only
    :width: 500px
    :alt: deepinv logo
    :align: center
 
-|pip install| |stars| |discord| |colab| |youtube| |paper|
+.. image:: https://github.com/deepinv/deepinv/raw/main/docs/source/figures/logo_large_dark.png#gh-dark-mode-only
+   :width: 500px
+   :alt: deepinv logo
+   :align: center
+
+|documentation| |pip install| |stars| |discord| |colab| |youtube| |paper|
 
 |Test Status| |GPU Test Status|  |Docs Status| |GPU Docs Status| |Python Version| |Black| |codecov|
 
@@ -41,8 +46,8 @@ Mailing list
 Install
 -------
 
-Install the latest stable release of ``deepinv`` with python 3.10 or higher
-(see `docs <https://deepinv.org/#install>`_ installing with `uv`, `pixi` and `conda`):
+Install the latest stable release of ``deepinv`` with python 3.11 or higher
+(see `docs <https://deepinv.org/#get-started>`_ installing with `uv`, `pixi` and `conda`):
 
 .. code-block:: bash
 
@@ -85,9 +90,12 @@ Contributing
 
 DeepInverse is a `community-driven project <https://deepinv.org/community.html>`_ and we encourage contributions of all forms.
 We are building a comprehensive library of inverse problems and deep learning,
-and we need your help to get there! 
+and we need your help to get there!
 
 Interested? `Check out how you can contribute <https://deepinv.org/contributing.html>`_!
+
+Check out our `roadmap <https://deepinv.org/roadmap.html>`_ for a list of features we are currently working on and would love to get help with.
+
 
 Citation
 --------
@@ -117,6 +125,9 @@ Star history
    :target: https://api.star-history.com/chart?repos=deepinv/deepinv&type=date&legend=top-left&sealed_token=_m7-ngEzgaicNO-u585LK2zkRyHzwKnkM4SNVz6AhngSG7DpKD9wHcVOSqlwsi2X-cTgbZgVQ1FvK-bznTJ7pyOIY4L0-c83JnpoDxMBCkI27h-UOkx2B1d_j1sPoRQcT8q31PZSR7RTOCs34Bfm3fb0PiUJyNtv5syxkOIJb75nuwzomOtNwVCZwQtG
 
 
+.. |documentation| image:: https://img.shields.io/badge/docs-read%20the%20docs-blue
+   :target: https://deepinv.org
+   :alt: Read the DeepInverse documentation
 .. |Black| image:: https://img.shields.io/badge/code%20style-black-000000.svg
     :target: https://github.com/psf/black
 .. |Test Status| image:: https://github.com/deepinv/deepinv/actions/workflows/test_cpu.yml/badge.svg?branch=main&event=push
@@ -127,7 +138,7 @@ Star history
    :target: https://github.com/deepinv/deepinv/actions/workflows/docs_cpu.yml
 .. |GPU Docs Status| image:: https://github.com/deepinv/deepinv/actions/workflows/docs_gpu.yml/badge.svg?branch=main&event=push
    :target: https://github.com/deepinv/deepinv/actions/workflows/docs_gpu.yml
-.. |Python Version| image:: https://img.shields.io/badge/python-3.10%2B-blue
+.. |Python Version| image:: https://img.shields.io/badge/python-3.11%2B-blue
    :target: https://www.python.org/downloads/release/python-3100/
 .. |codecov| image:: https://codecov.io/gh/deepinv/deepinv/branch/main/graph/badge.svg?token=77JRvUhQzh
    :target: https://codecov.io/gh/deepinv/deepinv

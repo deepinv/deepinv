@@ -62,6 +62,18 @@ class TensorList:
         """
         return TensorList([xi.abs() for xi in self.x])
 
+    def clamp(self, min=None, max=None):
+        r"""
+        Returns a TensorList with each tensor clamped between ``min`` and ``max``.
+        """
+        return TensorList([xi.clamp(min=min, max=max) for xi in self.x])
+
+    def clip(self, min=None, max=None):
+        r"""
+        Alias for :meth:`clamp`.
+        """
+        return self.clamp(min=min, max=max)
+
     def max(self):
         r"""
         Returns a TensorList with the maximum value of each tensor.
@@ -189,7 +201,7 @@ class TensorList:
     def __sub__(self, other):
         r"""
 
-        Substract two TensorLists. The sizes of the tensor lists must match.
+        Subtract two TensorLists. The sizes of the tensor lists must match.
 
         """
         if not isinstance(other, list) and not isinstance(other, TensorList):
@@ -290,6 +302,14 @@ class TensorList:
                 "The tensors in the TensorList are not in the same device! Returning the device of the first tensor."
             )
         return self.x[0].device
+
+    @property
+    def dtype(self):
+        if len(set([_x.dtype for _x in self.x])) > 1:
+            warnings.warn(
+                "The tensors in the TensorList do not have the same dtype! Returning the dtype of the first tensor."
+            )
+        return self.x[0].dtype
 
     def isnan(self):
         """
