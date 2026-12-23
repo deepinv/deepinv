@@ -1253,7 +1253,7 @@ def test_reduce_lr_on_plateau(
         verbose=False,
         show_progress_bar=False,
     )
-    # Keep loss constant at 1.0 while preserving autograd connectivity to x_net.
+    # Keep loss constant at 1.0
     with patch.object(
         loss,
         "forward",
