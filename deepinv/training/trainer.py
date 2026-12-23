@@ -84,7 +84,7 @@ class Trainer:
         Default is 100. The trainer will perform gradient steps equal to the `min(epochs*n_batches, max_batch_steps)`.
     :param int max_batch_steps: Number of gradient steps per iteration.
         Default is `1e10`. The trainer will perform batch steps equal to the `min(epochs*n_batches, max_batch_steps)`.
-    :param None, torch.optim.lr_scheduler.LRScheduler scheduler: Torch scheduler for changing the learning rate across iterations. Default is ``None``.
+    :param None, torch.optim.lr_scheduler.LRScheduler scheduler: Torch scheduler for changing the learning rate across iterations. Default is ``None``
     :param deepinv.loss.Loss, list[deepinv.loss.Loss] losses: Loss or list of losses used for training the model.
         Optionally wrap losses using a loss scheduler for more advanced training.
         :ref:`See the libraries' training losses <loss>`.
@@ -282,7 +282,11 @@ class Trainer:
         torch.utils.data.DataLoader | list[torch.utils.data.Dataloader] | None
     ) = None
     early_stop: None | int = None
-    scheduler: torch.optim.lr_scheduler.LRScheduler = None
+    scheduler: (
+        torch.optim.lr_scheduler.LRScheduler
+        | torch.optim.lr_scheduler.ReduceLROnPlateau
+        | None
+    ) = None
     online_measurements: bool = False
     physics_generator: PhysicsGenerator | list[PhysicsGenerator] = None
     loop_random_online_physics: bool = False
@@ -1548,7 +1552,30 @@ class Trainer:
                     break
 
             if self.scheduler:
-                self.scheduler.step()
+                if isinstance(
+                    self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+                ):
+                    # Pick train loss without an eval set, otherwise eval loss or first eval metric.
+                    if self.eval_dataloader is None:
+                        history = self.loss_history[self.losses[0].__class__.__name__]
+                    elif self.early_stop_on_losses or len(self.metrics) == 0:
+                        history = self.eval_loss_history[
+                            self.losses[0].__class__.__name__
+                        ]
+                    else:
+                        history = self.eval_metrics_history[
+                            self.metrics[0].__class__.__name__
+                        ]
+
+                    # Step only on epochs where the selected history was updated.
+                    if history and (
+                        self.eval_dataloader is None
+                        or epoch % self.eval_interval == 0
+                        or epoch + 1 == self.epochs
+                    ):
+                        self.scheduler.step(history[-1])
+                else:
+                    self.scheduler.step()
 
             if (
                 epoch > 0 and epoch % self.ckp_interval == 0

@@ -1252,3 +1252,81 @@ def test_trained_model_not_used_for_no_learning_metrics(
 
         assert math.isclose(metrics["PSNR"], model_performance)
         assert math.isclose(metrics["PSNR no learning"], learning_free_performance)
+
+
+def test_reduce_lr_on_plateau(
+    dummy_dataset,
+    imsize,
+    dummy_model,
+    device="cpu",
+):
+    dataloader = DataLoader(dummy_dataset, batch_size=2)
+    physics = dinv.physics.Denoising(device=device)
+    model = dummy_model.to(device)
+
+    # 1. Step ReduceLROnPlateau on the primary validation metric (PSNR, mode="max").
+    metric = dinv.loss.PSNR()
+    optimiser = torch.optim.SGD(model.parameters(), lr=1e-2)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimiser, mode="max", factor=0.5, patience=1
+    )
+    trainer = dinv.Trainer(
+        model=model,
+        physics=physics,
+        optimizer=optimiser,
+        scheduler=scheduler,
+        device=device,
+        losses=dinv.loss.SupLoss(),
+        metrics=metric,
+        train_dataloader=dataloader,
+        eval_dataloader=dataloader,
+        online_measurements=True,
+        epochs=3,
+        save_path=None,
+        verbose=False,
+        show_progress_bar=False,
+    )
+    # Hold PSNR constant across all 3 epochs so patience=1 halves the LR once.
+    with patch.object(
+        metric,
+        "forward",
+        side_effect=lambda x_net, **kwargs: torch.full(
+            (x_net.size(0),), 20.0, device=device
+        ),
+    ):
+        trainer.train()
+
+    assert math.isclose(optimiser.param_groups[0]["lr"], 5e-3, rel_tol=1e-6)
+
+    # 2. Step ReduceLROnPlateau on validation loss when metrics=None (mode="min").
+    loss = dinv.loss.MCLoss()
+    optimiser_loss = torch.optim.SGD(model.parameters(), lr=1e-2)
+    scheduler_loss = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimiser_loss, mode="min", factor=0.5, patience=1
+    )
+    trainer_loss = dinv.Trainer(
+        model=model,
+        physics=physics,
+        optimizer=optimiser_loss,
+        scheduler=scheduler_loss,
+        device=device,
+        losses=loss,
+        metrics=None,
+        compute_eval_losses=True,
+        train_dataloader=dataloader,
+        eval_dataloader=dataloader,
+        online_measurements=True,
+        epochs=3,
+        save_path=None,
+        verbose=False,
+        show_progress_bar=False,
+    )
+    # Keep loss constant at 1.0
+    with patch.object(
+        loss,
+        "forward",
+        side_effect=lambda x_net, **kwargs: x_net.flatten(1).mean(1) * 0.0 + 1.0,
+    ):
+        trainer_loss.train()
+
+    assert math.isclose(optimiser_loss.param_groups[0]["lr"], 5e-3, rel_tol=1e-6)
