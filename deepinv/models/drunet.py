@@ -173,7 +173,7 @@ class DRUNet(Denoiser):
         self.m_tail = conv(nc[0], out_channels, bias=False, mode="C", dim=dim)
         if pretrained is not None:
             if pretrained in ("download", "download_2d", "download_dpir"):
-                if dim == 3 and pretrained in ("download", "download_dpir"):  # pragma: no cover
+                if dim == 3 and pretrained != "download_2d":  # pragma: no cover
                     raise ValueError(
                         "No 3D weights for DRUNet are available for download. You can either initialize with 2D weights by using `download_2d`, which provides a good starting point for fine-tuning, or set pretrained to None or path to your own pretrained weights."
                     )
