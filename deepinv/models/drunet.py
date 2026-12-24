@@ -32,7 +32,8 @@ class DRUNet(Denoiser):
     If you set ``pretrained='download'`` (for 1 or 3 channels), DRUNet downloads
     DeepInverse fine-tuned weights: ``drunet_deepinv_color_finetune_22k.pth`` for color
     and ``drunet_deepinv_gray_finetune_26k.pth`` for grayscale. These are not the original
-    DPIR weights.
+    DPIR weights. To download the original DPIR weights instead, use
+    ``pretrained='download_dpir'``.
 
     .. tip:: This model can handle non-uniform `sigma` maps, which can be of size `(batch_size, 1, height, width)`.
 
@@ -49,12 +50,11 @@ class DRUNet(Denoiser):
         randomly initialized with PyTorch defaults. If ``pretrained='download'``, weights are
         downloaded from an online repository (default architecture with 1 or 3 input/output
         channels only). These are DeepInverse fine-tuned weights, not the original DPIR
-        weights. To use DPIR weights, download the checkpoint from the authors'
-        `model zoo <https://github.com/cszn/DPIR/tree/master/model_zoo>`_ (or from
-        :ref:`pretrained-weights <pretrained-weights>`) and pass its local file path as
-        ``pretrained``. There is no special string value for DPIR. For 3D networks, use
-        ``pretrained='download_2d'`` to initialize from 2D weights, which is a good starting
-        point for fine-tuning. ``pretrained`` can also be any path to user-provided weights.
+        weights. If ``pretrained='download_dpir'``, the original DPIR weights
+        (``drunet_color.pth`` / ``drunet_gray.pth``) are downloaded from the DeepInverse
+        HuggingFace repository. For 3D networks, use ``pretrained='download_2d'`` to
+        initialize from 2D weights, which is a good starting point for fine-tuning.
+        ``pretrained`` can also be any path to user-provided weights.
         See :ref:`pretrained-weights <pretrained-weights>` for details.
     :param bool pretrained_2d_isotropic: when loading 2D pretrained weights into a 3D network, whether to initialize the 3D kernels isotropically. By default the weights are loaded axially, i.e., by initializing the central slice of the 3D kernels with the 2D weights.
     :param torch.device, str device: Device to put the model on.
@@ -172,15 +172,21 @@ class DRUNet(Denoiser):
 
         self.m_tail = conv(nc[0], out_channels, bias=False, mode="C", dim=dim)
         if pretrained is not None:
-            if pretrained == "download" or pretrained == "download_2d":
-                if dim == 3 and pretrained == "download":  # pragma: no cover
+            if pretrained in ("download", "download_2d", "download_dpir"):
+                if dim == 3 and pretrained in ("download", "download_dpir"):  # pragma: no cover
                     raise ValueError(
                         "No 3D weights for DRUNet are available for download. You can either initialize with 2D weights by using `download_2d`, which provides a good starting point for fine-tuning, or set pretrained to None or path to your own pretrained weights."
                     )
-                if in_channels == 4:
-                    name = "drunet_deepinv_color_finetune_22k.pth"
-                elif in_channels == 2:
-                    name = "drunet_deepinv_gray_finetune_26k.pth"
+                if pretrained == "download_dpir":
+                    if in_channels == 4:
+                        name = "drunet_color.pth"
+                    elif in_channels == 2:
+                        name = "drunet_gray.pth"
+                else:
+                    if in_channels == 4:
+                        name = "drunet_deepinv_color_finetune_22k.pth"
+                    elif in_channels == 2:
+                        name = "drunet_deepinv_gray_finetune_26k.pth"
                 url = get_weights_url(model_name="drunet", file_name=name)
                 ckpt_drunet = load_state_dict_from_url(
                     url, map_location=lambda storage, loc: storage, file_name=name
