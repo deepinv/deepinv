@@ -118,9 +118,10 @@ Click on the model name to learn more about the type of model and use `pretraine
        Grayscale: `drunet_deepinv_gray_finetune_26k.pth <https://huggingface.co/deepinv/drunet/resolve/main/drunet_deepinv_gray_finetune_26k.pth?download=true>`_.
    * -
      -
-     - **Local path only** (for DPIR): original weights from `DPIR <https://github.com/cszn/DPIR>`_. ``pretrained='download'`` does not load these.
-       Download a file (authors' `model zoo <https://github.com/cszn/DPIR/tree/master/model_zoo>`_ or the links below) and pass its local path, e.g. ``pretrained='path/to/file.pth'``.
-       Trained on noise levels in [0, 50]/255. `DRUNet original grayscale weights <https://huggingface.co/deepinv/drunet/resolve/main/drunet_gray.pth?download=true>`_, `DRUNET original color weights <https://huggingface.co/deepinv/drunet/resolve/main/drunet_color.pth?download=true>`_.
+     - **DPIR weights** (``pretrained='download_dpir'``): original weights from `DPIR <https://github.com/cszn/DPIR>`_.
+       Trained on noise levels in [0, 50]/255.
+       Color: `drunet_color.pth <https://huggingface.co/deepinv/drunet/resolve/main/drunet_color.pth?download=true>`_.
+       Grayscale: `drunet_gray.pth <https://huggingface.co/deepinv/drunet/resolve/main/drunet_gray.pth?download=true>`_.
    * - :class:`deepinv.models.GSDRUNet`
      - Denoiser
      - Weights from `Gradient-Step PnP <https://github.com/samuro95/GSPnP>`_, trained on noise levels in [0, 50]/255:
