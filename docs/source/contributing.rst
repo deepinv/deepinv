@@ -478,3 +478,4 @@ Maintainers can use the following slash commands as comments on a pull request t
 
 - `/test-examples`: runs **all** sphinx gallery examples on CPU using CPU-enabled runners.
 - `/gpu-tests`: runs tests and generates docs on GPU using GPU-enabled runners.
+- `/ai-review`: posts an AI review of the PR, checked against these contributing guidelines and previous reviewer comments. Suggestions may be wrong: contributors should ask maintainers when in doubt.
