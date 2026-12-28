@@ -21,7 +21,7 @@ and :math:`h_k` are filters.
 
 import torch
 import deepinv as dinv
-from deepinv.models import KernelIdentificationNetwork, RAM
+from deepinv.models import KernelIdentificationNetwork, RAM2
 from deepinv.optim import DPIR
 
 device = dinv.utils.get_device()
@@ -83,11 +83,11 @@ with torch.no_grad():
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 #
 # Finally, we use two different non-blind deblurring algorithms to reconstruct the sharp image from the blurry observation and the estimated blur kernels:
-# Here we use the general reconstruction model :class:`deepinv.models.RAM` and the plug-and-play method :class:`deepinv.optim.DPIR`.
+# Here we use the general reconstruction model :class:`deepinv.models.RAM2` and the plug-and-play method :class:`deepinv.optim.DPIR`.
 
 sigma = 0.02
 
-model = RAM(device=device)
+model = RAM2(device=device)
 with torch.no_grad():
     x_ram = model(y, physics, sigma=sigma)
     x_ram = x_ram.clamp(0, 1)
@@ -124,7 +124,7 @@ si_dpir = si(x_dpir).item()
 dinv.utils.plot(
     {
         "Blurry": y[..., 200:400, 300:500],
-        "RAM": x_ram[..., 200:400, 300:500],
+        "RAM2": x_ram[..., 200:400, 300:500],
         "DPIR": x_dpir[..., 200:400, 300:500],
     },
     subtitles=[

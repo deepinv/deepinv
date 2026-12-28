@@ -47,6 +47,11 @@ See :ref:`pretrained-weights` for more information on pretrained denoisers.
      - C=1, 2, 3; H,W>8
      - C=1, 2, 3
      - Yes
+   * - :class:`deepinv.models.RAM2`
+     - CNN-UNet
+     - C=1, 2, 3; any H, W
+     - C=1, 2, 3
+     - Yes
 
 .. _specific-reconstructors:
 

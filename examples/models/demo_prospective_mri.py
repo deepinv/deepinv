@@ -9,7 +9,7 @@ Here, it is impossible to compute full-reference metrics, since fully-sampled gr
 
 We compare two types of reconstruction:
 
-* Deep learning, using a pretrained general model :class:`deepinv.models.RAM` from :footcite:t:`terris2025reconstruct`
+* Deep learning, using a pretrained general model :class:`deepinv.models.RAM2`
 * Compressed sensing, using FISTA with a wavelet prior :footcite:p:`chambolle2015convergence`
 
 The data is stored in the raw ISMRMRD format.
@@ -51,7 +51,8 @@ y = y[..., y.shape[-1] // 2, :, :].to(device)
 #
 # We recover the prospective sampling mask from the kspace zeros
 # We also estimate coil maps using ESPIRiT :footcite:p:`uecker2013espirit`.
-# We estimate manually the noise level as `sigma=0.02`. Decreasing it increases the noise in the reconstruction, whereas
+# We set the noise level to `sigma=0.07`, which is approximately the standard deviation of the outer kspace samples, relative to
+# the maximum of the zero-filled reconstruction (used below to normalize the kspace). Decreasing it increases the noise in the reconstruction, whereas
 # increasing it increases the smoothness in the reconstruction.
 
 mask = (y != 0).any(1).any(1, keepdim=True).float()  # (1, 1, H, W)
@@ -63,7 +64,7 @@ physics = dinv.physics.MultiCoilMRI(
     mask=mask,
     coil_maps=coil_maps,
     device=device,
-    noise_model=dinv.physics.GaussianNoise(sigma=0.02),
+    noise_model=dinv.physics.GaussianNoise(sigma=0.07),
 )
 
 # %%
@@ -76,38 +77,38 @@ with torch.no_grad():
     x_sense = physics.A_dagger(y)
 
 # %%
-# Deep learning reconstruction with RAM
-# -------------------------------------
-# Reconstruct Anything Model :footcite:p:`terris2025reconstruct` was not trained on multicoil MRI physics, nor on axial knee MRI slices. Here, we therefore
-# test its generalisability.
+# Deep learning reconstruction with RAM2
+# --------------------------------------
+# :class:`deepinv.models.RAM2` is a general reconstruction model that is not specialised to this
+# acquisition. Here, we therefore test its generalisability.
 #
 # .. note::
 #     ESPIRiT estimates coil maps with arbitrary phase per pixel, because the phases are unconstrained, leading to low spatial correlation.
-#     Even though RAM is not trained on multicoil MRI, it performs better when the phase maps are also smooth. We use
-#     `physics.phase_correct_maps` to constrain the phases to a smooth map, improving performance.
+#     RAM2 was trained on phase-demodulated images, i.e. it assumes that the coil maps absorb the low-frequency phase of the image
+#     (see :class:`deepinv.models.RAM2`). We use `physics.phase_correct_maps` to obtain coil maps that follow this convention.
 #
 # .. tip::
 #     The `sigma` of the physics noise model controls the denoising strength. Here, we show a few options.
 #
 
-model = dinv.models.RAM(device=device, pretrained=True)
+model = dinv.models.RAM2(device=device)
 
 with torch.no_grad():
     coil_maps = physics.phase_correct_maps(x_zf)
     physics.update(coil_maps=coil_maps)
 
-    # Although RAM is scale-equivariant, we bring y into friendlier scale (currently it's very small)
+    # RAM2 performs best on images in [0, 1], so we rescale y (currently it's very small)
     x_ram = model(y / x_zf.max(), physics) * x_zf.max()
 
-    physics.update(sigma=0.04)
+    physics.update(sigma=0.12)
     x_ram_high = model(y / x_zf.max(), physics) * x_zf.max()
 
-    physics.update(sigma=0.005)
+    physics.update(sigma=0.04)
     x_ram_low = model(y / x_zf.max(), physics) * x_zf.max()
 
 dinv.utils.plot(
     [x_ram_low, x_ram, x_ram_high],
-    titles=["RAM sigma=0.005", "RAM sigma=0.02", "RAM sigma=0.04"],
+    titles=["RAM2 sigma=0.04", "RAM2 sigma=0.07", "RAM2 sigma=0.12"],
 )
 
 # %%
@@ -147,7 +148,7 @@ x_fista = model(y, physics)
 
 dinv.utils.plot(
     [x_zf, x_sense, x_ram, x_fista],
-    titles=["Zero-filled", "SENSE", "RAM", "FISTA+wavelets"],
+    titles=["Zero-filled", "SENSE", "RAM2", "FISTA+wavelets"],
 )
 
 # %%

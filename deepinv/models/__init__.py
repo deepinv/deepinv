@@ -58,5 +58,5 @@ from .srresnet import SRResNet
 from .ffdnet import FFDNet
 from .wiener import WienerDeconvolution
 
-from .third_party import PromptIR, MPRNet
+from .third_party import PromptIR, MPRNet, RAM2
 from .direct_mri import DIRECTModel

@@ -24,6 +24,10 @@ class RAM(Reconstructor, Denoiser):
     RAM :footcite:t:`terris2025reconstruct` is a convolutional neural network model that has been trained to work on a large variety
     of linear image reconstruction tasks and datasets (deblurring, inpainting, denoising, tomography, MRI, etc.).
 
+    .. note::
+
+        A newer version of this model with better performance is available, see :class:`deepinv.models.RAM2`.
+
     See :ref:`sphx_glr_auto_examples_models_demo_foundation_model.py` for examples on the performance of RAM and how to fine-tune the
     foundation model on a specific problem and dataset.
 

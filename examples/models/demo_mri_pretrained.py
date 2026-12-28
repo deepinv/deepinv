@@ -12,7 +12,7 @@ We demonstrate pretrained models:
 
 * Joint-ICNet :footcite:p:`jun2021joint`, pretrained on Calgary data, from DIRECT;
 * vSHARP :footcite:p:`yiasemis2024vsharp,yiasemis2025uniform`, pretrained on fastMRI brain, knee, prostate, and CMRxRecon cardiac data as the `UNIFORM <https://openreview.net/forum?id=I13Y1nU6gs>`_ model, from `DIRECT <https://huggingface.co/NKI-AI/direct-uniform>`_;
-* :class:`RAM <deepinv.models.RAM>` :footcite:p:`terris2025reconstruct`, pretrained on natural images, abdominal CT and knee MRI.
+* :class:`RAM2 <deepinv.models.RAM2>`, a general reconstruction model pretrained on multiple imaging modalities.
 
 .. note::
     This example requires `DIRECT <https://docs.aiforoncology.nl/direct/>`_ (Netherlands Cancer Institute) and Python >=3.12. Install with `pip install deepinv[direct]`.
@@ -71,23 +71,23 @@ physics = dinv.physics.MRI(img_size=mask.shape[-2:], mask=mask, device=device)
 
 # %%
 # Perform reconstruction with pretrained models.
-# We use the vSHARP 2D model from DIRECT, and RAM from :footcite:t:`terris2025reconstruct`.
+# We use the vSHARP 2D model from DIRECT, and the general model :class:`deepinv.models.RAM2`.
 # We compare to the zero-filled reconstruction using the sharpness metric.
 
 vsharp = dinv.models.DIRECTModel(
     model_name="vsharp_cardiac", pretrained=True, device=device
 )
-ram = dinv.models.RAM(device=device, pretrained=True)
+ram = dinv.models.RAM2(device=device)
 
 with torch.no_grad():
     x_zf = physics.A_adjoint(y).cpu()
     x_vsharp = vsharp(y, physics).cpu()
 
-    # Although RAM is scale-equivariant, we bring y into friendlier scale (currently it's very small)
+    # RAM2 performs best on images in [0, 1], so we rescale y (currently it's very small)
     x_ram = ram(y / x_zf.max(), physics).cpu() * x_zf.max()
 
 dinv.utils.plot(
-    {"Fully-sampled": x, "Zero-filled": x_zf, "vSHARP": x_vsharp, "RAM": x_ram},
+    {"Fully-sampled": x, "Zero-filled": x_zf, "vSHARP": x_vsharp, "RAM2": x_ram},
     subtitles=[
         f"Sharpness: {metric(x).item():.1f}",
         f"{metric(x_zf).item():.1f}",
@@ -138,7 +138,7 @@ dinv.utils.plot(
 
 # %%
 # Perform reconstruction with pretrained models.
-# Note that vSHARP and Joint-ICNet :footcite:p:`yiasemis2024vsharp,jun2021joint` estimate coil maps internally, whereas RAM uses the ESPIRiT maps.
+# Note that vSHARP and Joint-ICNet :footcite:p:`yiasemis2024vsharp,jun2021joint` estimate coil maps internally, whereas RAM2 uses the ESPIRiT maps.
 #
 # Again, the baselines are zero-filled reconstruction, as well as the least-squares conjugate-gradient SENSE :footcite:p:`pruessmann1999sense`.
 
@@ -148,7 +148,7 @@ vsharp = dinv.models.DIRECTModel(
 jointicnet = dinv.models.DIRECTModel(
     model_name="jointicnet_5x", pretrained=True, device=device
 )
-ram = dinv.models.RAM(device=device, pretrained=True)
+ram = dinv.models.RAM2(device=device)
 
 with torch.no_grad():
     x_zf = physics.A_adjoint(y).cpu()
@@ -156,13 +156,13 @@ with torch.no_grad():
     x_vsharp = vsharp(y, physics).cpu()
     x_jointicnet = jointicnet(y, physics).cpu()
 
-    # y is very small, under the min sigma, breaking scale equivariance. Bring it into friendlier range:
+    # y is very small, under the min sigma. RAM2 performs best on images in [0, 1], so we rescale y:
     x_ram = ram(y / x_zf.max(), physics).cpu() * x_zf.max()
 
 # %%
 # ESPIRiT estimates coil maps with arbitrary phase per pixel, because the phases are unconstrained, leading to low spatial correlation.
-# Even though RAM is not trained on multicoil MRI, it performs better when the phase maps are also smooth. We use
-# `physics.phase_correct_maps` to constrain the phases to a smooth map, improving performance.
+# RAM2 was trained on phase-demodulated images, i.e. it assumes that the coil maps absorb the low-frequency phase of the image
+# (see :class:`deepinv.models.RAM2`). We use `physics.phase_correct_maps` to obtain coil maps that follow this convention.
 
 with torch.no_grad():
     coil_maps = physics.phase_correct_maps(x_zf)
@@ -189,8 +189,8 @@ dinv.utils.plot(
 dinv.utils.plot(
     {
         "Joint-ICNet": x_jointicnet,
-        "RAM": x_ram,
-        "RAM w/ corrected maps": x_ram_corrected,
+        "RAM2": x_ram,
+        "RAM2 w/ corrected maps": x_ram_corrected,
     },
     subtitles=[
         f"{metric(x_jointicnet).item():.1f}",
@@ -253,19 +253,19 @@ dinv.utils.plot(
 
 # %%
 # Perform reconstruction with pretrained models.
-# Note that vSHARP estimates coil maps internally, whereas RAM uses the ESPIRiT maps.
+# Note that vSHARP estimates coil maps internally, whereas RAM2 uses the ESPIRiT maps.
 
 vsharp = dinv.models.DIRECTModel(
     model_name="vsharp_brain", pretrained=True, device=device
 )
-ram = dinv.models.RAM(device=device, pretrained=True)
+ram = dinv.models.RAM2(device=device)
 
 with torch.no_grad():
     x_zf = physics.A_adjoint(y).cpu()
     x_sense = physics.A_dagger(y).cpu()
     x_vsharp = vsharp(y, physics).cpu()
 
-    # y is very small, under the min sigma, breaking scale equivariance. Bring it into friendlier range:
+    # y is very small, under the min sigma. RAM2 performs best on images in [0, 1], so we rescale y:
     x_ram = ram(y / x_zf.max(), physics).cpu() * x_zf.max()
 
     # As before, fix the phase of the coil maps
@@ -298,8 +298,8 @@ dinv.utils.plot(
 dinv.utils.plot(
     {
         "vSHARP": x_vsharp,
-        "RAM": x_ram,
-        "RAM w/ corrected maps": x_ram_corrected,
+        "RAM2": x_ram,
+        "RAM2 w/ corrected maps": x_ram_corrected,
     },
     subtitles=[
         f"{metric(x_vsharp).item():.1f}",

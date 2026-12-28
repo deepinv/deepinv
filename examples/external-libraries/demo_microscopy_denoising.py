@@ -4,7 +4,7 @@ Low-intensity STED fluorescence microscopy denoising
 
 This example shows how to denoise low-intensity STED fluorescence microscopy
 images of live-cell mitochondria using the pretrained foundation model
-:class:`deepinv.models.RAM`. We load real Abberior STED microscopy data
+:class:`deepinv.models.RAM2`. We load real Abberior STED microscopy data
 from :footcite:t:`osunavargas2025denoising`, process it in batches, and
 visualize the results both with :func:`deepinv.utils.plot` and with the
 interactive 3D viewer :func:`deepinv.utils.plot_napari`.
@@ -59,14 +59,14 @@ dataset = dinv.datasets.ImageFolder(
 )
 
 # %%
-# Denoise with the RAM foundation model
-# -------------------------------------
+# Denoise with the RAM2 foundation model
+# --------------------------------------
 #
-# :class:`deepinv.models.RAM` is a pretrained foundation model for image
+# :class:`deepinv.models.RAM2` is a pretrained foundation model for image
 # restoration. We process the data in batches. The `gain`
 # argument sets the Poisson noise level used by the model.
 
-model = dinv.models.RAM(device=device)
+model = dinv.models.RAM2(device=device)
 
 for x, y in torch.utils.data.DataLoader(
     dataset, batch_size=1

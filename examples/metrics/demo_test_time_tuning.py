@@ -19,8 +19,8 @@ hide it from the model, and check whether each no-reference metric recovers it:
    it with :class:`DRUNet <deepinv.models.DRUNet>` :footcite:p:`zhang2021plug`, pretending the
    noise level is unknown and sweeping :math:`\sigma \in \{0.05, 0.1, 0.15, 0.2\}`.
 2. **Deblurring.** We blur an image with a Gaussian kernel of width :math:`\sigma = 2` and
-   reconstruct it with the :class:`RAM <deepinv.models.RAM>` foundation model
-   :footcite:p:`terris2025reconstruct`, pretending the kernel width is unknown and sweeping
+   reconstruct it with the :class:`RAM2 <deepinv.models.RAM2>` foundation model,
+   pretending the kernel width is unknown and sweeping
    :math:`\sigma \in \{1, 2, 3, 4\}`.
 
 We score every reconstruction with the five no-reference metrics of the library:
@@ -131,7 +131,7 @@ plt.show()
 # Experiment 2: deblurring with an unknown kernel width
 # -----------------------------------------------------
 # We blur the image with a Gaussian kernel of width :math:`\sigma = 2` (plus a little noise) and
-# reconstruct with RAM with the 4 candidate kernels. Assuming too small a
+# reconstruct with RAM2 with the 4 candidate kernels. Assuming too small a
 # kernel leaves the image blurry, assuming too large a kernel makes the model over-sharpen and
 # introduces ringing and other artifacts.
 
@@ -148,20 +148,20 @@ blur_physics = dinv.physics.BlurFFT(
 torch.manual_seed(0)
 y = blur_physics(x)
 
-model = dinv.models.RAM(device=device)
+model = dinv.models.RAM2(device=device)
 blur_sigmas = [1.0, 2.0, 3.0, 4.0]
 
 with torch.no_grad():
     deblurred = []
     for s in blur_sigmas:
-        # update physics to use the candidate kernel width, and run RAM
+        # update physics to use the candidate kernel width, and run RAM2
         blur_physics.update(filter=dinv.physics.functional.gaussian_blur(sigma=(s, s)))
         deblurred.append(model(y, blur_physics))
 
 plot(
     [x, y] + deblurred,
     titles=["ground truth", rf"blurred ($\sigma={blur_true}$)"]
-    + [rf"RAM $\sigma={s}$" for s in blur_sigmas],
+    + [rf"RAM2 $\sigma={s}$" for s in blur_sigmas],
     rescale_mode="clip",
 )
 
