@@ -132,6 +132,12 @@ See :ref:`pretrained-weights` for more information on pretrained denoisers.
      - C=1, 2, 3
      - Yes
      - No
+   * - :class:`deepinv.models.RAM2`
+     - CNN-UNet
+     - C=1, 2, 3; any H, W
+     - C=1, 2, 3
+     - Yes
+     - No
    * - :class:`deepinv.models.FFDNet`
      - CNN
      - Any C; H,W must be even

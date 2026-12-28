@@ -125,7 +125,7 @@ dinv.datasets.check_dataset(dataset5)
 
 device = dinv.utils.get_device()
 physics = dinv.physics.Inpainting(img_size=(3, 256, 256))
-model = dinv.models.RAM(pretrained=True, device=device)
+model = dinv.models.RAM2(device=device)
 
 # %%
 # If your dataset already returns measurements in the form `(x, y)` or `(x, y, params)`,

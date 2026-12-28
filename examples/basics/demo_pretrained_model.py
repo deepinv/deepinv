@@ -6,7 +6,7 @@ Follow this example to reconstruct images using a pretrained model in one line.
 
 We show three sets of general pretrained reconstruction methods, including:
 
-* Pretrained feedforward :class:`Reconstruct Anything Model (RAM) <deepinv.models.RAM>`;
+* Pretrained feedforward :class:`Reconstruct Anything Model 2 (RAM2) <deepinv.models.RAM2>`;
 * :ref:`Plug-and-play <iterative>` with a pretrained denoiser.
 * Pretrained :ref:`diffusion model <diffusion>`;
 
@@ -48,12 +48,12 @@ y = physics(x)
 
 # %%
 # For each model, define model in one line and reconstruct in one line.
-# Pretrained Reconstruct Anything Model:
+# Pretrained Reconstruct Anything Model 2:
 #
 # .. seealso::
 #     See :ref:`sphx_glr_auto_examples_models_demo_foundation_model.py` for further one-line examples for the RAM model across various domains.
 
-model = dinv.models.RAM(pretrained=True, device=device)
+model = dinv.models.RAM2(device=device)
 
 with torch.no_grad():
     x_hat1 = model(y, physics)
@@ -88,7 +88,7 @@ dinv.utils.plot(
     {
         "Ground Truth": x,
         "Measurement": y,
-        "Pretrained \nRAM": x_hat1,
+        "Pretrained \nRAM2": x_hat1,
         "Pretrained \nPnP": x_hat2,
         "Pretrained \nDiffusion": x_hat3,
     },

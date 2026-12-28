@@ -133,8 +133,8 @@ dinv.utils.plot(
 )
 
 # %%
-# Reconstruct with FBP and RAM
-# ----------------------------
+# Reconstruct with FBP and RAM2
+# -----------------------------
 # The `A_dagger` method of :class:`deepinv.physics.TomographyWithAstra` uses an approximate pseudo-inverse when `fbp=True`.
 # When computed on the full benchmark test set, the performance matches the FBP values reported in :footcite:t:`kiss2025benchmarking`.
 #
@@ -146,19 +146,23 @@ with torch.no_grad():
     x_fbp = physics.A_dagger(y / physics.operator_norm, fbp=True)
 
 # %%
-# RAM is a model not trained on any 2DeteCT data, so this example tests its generalisability.
+# RAM2 is a general model that is not specialised to 2DeteCT data, so this example tests its generalisability.
 #
 # .. tip::
 #     Tune the sigma and gain parameters to tune the denoising strength. We use some manually estimated parameters here for a quick demo.
 
 # Similar to FBP, for quantitative comparions, we divide the input (and noise model parameters) by `physics.operator_norm`.
 
-model = dinv.models.RAM(pretrained=True, device=device)
+# RAM2 performs best on images in [0, 1], whereas the attenuation values here are very small, so we also provide
+# their approximate maximum value with `rescale_inputs`. The output is scaled back by the model.
+
+model = dinv.models.RAM2(device=device)
+rescale = 0.008
 
 physics.update(sigma=0.015 / physics.operator_norm, gain=0.003 / physics.operator_norm)
 
 with torch.no_grad():
-    x_ram = model(y / physics.operator_norm, physics)
+    x_ram = model(y / physics.operator_norm, physics, rescale_inputs=rescale)
 
 # %%
 # Plot. We plot both images on the same intensity scale by setting the max intensity as 40% of the FBP max, and clip anything above,
@@ -167,7 +171,7 @@ with torch.no_grad():
 dinv.utils.plot(
     {
         "FBP": x_fbp,
-        "RAM": x_ram,
+        "RAM2": x_ram,
     },
     rescale_mode=None,
     figsize=(8, 4),
@@ -199,7 +203,7 @@ x, y = batch["x"].to(device), batch["y"].to(device)
 
 with torch.no_grad():
     x_fbp = physics.A_dagger(y / physics.operator_norm, fbp=True)
-    x_ram = model(y / physics.operator_norm, physics)
+    x_ram = model(y / physics.operator_norm, physics, rescale_inputs=rescale)
 
 print(x.max(), x_fbp.max(), x_ram.max())  # all on similar scale
 
@@ -207,7 +211,7 @@ dinv.utils.plot(
     {
         "All angles recon": x,
         "FBP": x_fbp,
-        "RAM": x_ram,
+        "RAM2": x_ram,
     },
     subtitles=[
         "",
@@ -234,7 +238,7 @@ dinv.utils.plot(
 # Again, to ensure quantitative comparison with ground truth, we scale the dataset samples by the operator norm before inference.
 #
 # .. note::
-#     :meth:`deepinv.Trainer.test` does not do any manual rescaling, so we use `min_max` rescale mode for plotting. Therefore, "no learning recon" and RAM appear with different visual intensities.
+#     :meth:`deepinv.Trainer.test` does not do any manual rescaling, so we use `min_max` rescale mode for plotting. Therefore, "no learning recon" and RAM2 appear with different visual intensities.
 #
 # .. note::
 #     The no learning reconstruction compared here is the least-squares using conjugate gradient, which performs better than FBP, which is merely a fast approximation.
@@ -245,6 +249,11 @@ class ScaledTrainer(dinv.Trainer):
     def get_samples(self, iterators, g):
         x, y, physics = super().get_samples(iterators, g)
         return x, y / physics.operator_norm, physics
+
+    def model_inference(self, y, physics, x=None, train=True, **kwargs):
+        return super().model_inference(
+            y, physics, x=x, train=train, rescale_inputs=rescale, **kwargs
+        )
 
 
 ScaledTrainer(
@@ -299,13 +308,13 @@ x, y = batch["x"].to(device), batch["y"].to(device)
 
 with torch.no_grad():
     x_fbp = physics.A_dagger(y / physics.operator_norm, fbp=True)
-    x_ram = model(y / physics.operator_norm, physics)
+    x_ram = model(y / physics.operator_norm, physics, rescale_inputs=rescale)
 
 dinv.utils.plot(
     {
         "All angles recon": x,
         "FBP": x_fbp,
-        "RAM": x_ram,
+        "RAM2": x_ram,
     },
     subtitles=[
         "",
@@ -332,7 +341,7 @@ dinv.utils.plot(
 # .. tip::
 #     Since sigma and gain control the noise model, you can tune the sigma and gain parameters to tune the denoising strength,
 #     where lower values mean less denoising and vice versa.
-#     For example, here we show 2 strengths.
+#     Here we use low values to preserve details.
 #
 
 proj_geom = astra.create_proj_geom(
@@ -348,8 +357,8 @@ physics = dinv.physics.TomographyWithAstra(
     noise_model=dinv.physics.PoissonGaussianNoise(),
 )
 
-# use estimated higher noise params
-physics.update(sigma=0.03 / physics.operator_norm, gain=0.1 / physics.operator_norm)
+# use manually tuned noise params
+physics.update(sigma=0.001 / physics.operator_norm, gain=0.0005 / physics.operator_norm)
 
 dataset = dinv.datasets.DeteCTDataset(
     root, problem="low_dose", slice_ids="test", use_dict_output=True
@@ -360,35 +369,21 @@ x, y = batch["x"].to(device), batch["y"].to(device)
 
 with torch.no_grad():
     x_fbp = physics.A_dagger(y / physics.operator_norm, fbp=True)
-    x_ram = model(y / physics.operator_norm, physics)
-
-    physics.update(
-        sigma=0.05 / physics.operator_norm, gain=0.13 / physics.operator_norm
-    )
-    x_ram_higher_strength = model(y / physics.operator_norm, physics)
-
-    physics.update(
-        sigma=0.015 / physics.operator_norm, gain=0.08 / physics.operator_norm
-    )
-    x_ram_lower_strength = model(y / physics.operator_norm, physics)
+    x_ram = model(y / physics.operator_norm, physics, rescale_inputs=rescale)
 
 dinv.utils.plot(
     {
         "All angles recon": x,
         "FBP": x_fbp,
-        "RAM low strength": x_ram_lower_strength,
-        "RAM mid strength": x_ram,
-        "RAM high strength": x_ram_higher_strength,
+        "RAM2": x_ram,
     },
     subtitles=[
         "",
         f"PSNR: {metric(x_fbp, x).item():.2f}",
-        f"PSNR: {metric(x_ram_lower_strength, x).item():.2f}",
         f"PSNR: {metric(x_ram, x).item():.2f}",
-        f"PSNR: {metric(x_ram_higher_strength, x).item():.2f}",
     ],
     rescale_mode=None,
-    figsize=(12, 3),
+    figsize=(12, 4),
     vmax=x_fbp.max() * 0.4,
     norm=Normalize(vmax=x_fbp.max() * 0.4),
 )

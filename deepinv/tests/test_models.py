@@ -1,6 +1,9 @@
 import pytest
 import os
 import json
+import dataclasses
+import importlib.util
+import inspect
 from unittest.mock import patch, MagicMock
 import contextlib
 
@@ -1165,6 +1168,64 @@ def test_ram_scale(scale, device, use_physics):
 
     psnr = dinv.metric.PSNR()(x_hat1, x_hat2)
     assert torch.all(psnr > 30)  # they should be almost equal
+
+
+@pytest.fixture
+def small_ram2(monkeypatch, device):
+    # same architecture as RAM2 with fewer features and blocks
+    blurlabs_ram2 = pytest.importorskip(
+        "blurlabs.models.ram2",
+        reason="This test requires blurlabs. It should be "
+        "installed with `pip install blurlabs`",
+    )
+    config = dataclasses.replace(
+        blurlabs_ram2.DEFAULT_RAM2_CONFIG,
+        features=(8, 8, 16, 16, 32),
+        block_numbers=(1, 1, 1, 1, 1),
+    )
+    monkeypatch.setattr(blurlabs_ram2, "DEFAULT_RAM2_CONFIG", config)
+    torch.manual_seed(0)
+    return dinv.models.RAM2(pretrained=None, device=device).eval()
+
+
+@pytest.mark.parametrize("channels", CHANNELS)
+@pytest.mark.parametrize("use_physics", [True, False])
+def test_ram2(small_ram2, device, channels, use_physics):
+    x = torch.rand(2, channels, 32, 37, device=device)
+    args = {"sigma": 0.1, "gain": 0.05, "rescale_inputs": 2.0, "max_iter": 5}
+    if use_physics:
+        args["physics"] = dinv.physics.Inpainting(x.shape[1:], mask=0.5, device=device)
+        y = args["physics"](x)
+    else:
+        y = x
+
+    # the output should match the one of the wrapped model
+    outs = []
+    for forward in (small_ram2.forward, super(type(small_ram2), small_ram2).forward):
+        torch.manual_seed(0)
+        with torch.no_grad():
+            outs.append(forward(y, **args))
+    assert outs[0].shape == x.shape
+    assert torch.allclose(outs[0], outs[1])
+
+
+def test_ram2_signature(small_ram2):
+    # detect arguments added, removed or reordered in blurlabs
+    parent = super(type(small_ram2), small_ram2)
+    assert [
+        (p.name, p.default)
+        for p in inspect.signature(small_ram2.forward).parameters.values()
+    ] == [
+        (p.name, p.default)
+        for p in inspect.signature(parent.forward).parameters.values()
+    ]
+
+
+def test_ram2_missing_dependency():
+    if importlib.util.find_spec("blurlabs") is not None:
+        pytest.skip("blurlabs is installed")
+    with pytest.raises(ImportError, match="pip install blurlabs"):
+        dinv.models.RAM2(pretrained=None)
 
 
 LIST_IMAGE_WHSIZE = [(32, 37), (25, 129)]

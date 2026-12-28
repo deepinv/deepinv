@@ -82,6 +82,7 @@ Deep Architectures
    deepinv.models.NCSNpp
    deepinv.models.DScCP
    deepinv.models.RAM
+   deepinv.models.RAM2
    deepinv.models.DEAL
    deepinv.models.ArtifactRemoval
    deepinv.models.SRResNet

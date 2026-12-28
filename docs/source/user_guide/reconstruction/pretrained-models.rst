@@ -36,6 +36,10 @@ These models can be set-up in one line and perform inference in another line:
      - Feedforward
      - General; physics must be linear
      - Fast
+   * - :class:`RAM2 <deepinv.models.RAM2>`
+     - Feedforward
+     - General; physics must be linear
+     - Fast
    * - :class:`DPIR <deepinv.optim.DPIR>`
      - :ref:`Plug-and-play <iterative>` w/ pretrained denoiser
      - General
@@ -161,6 +165,9 @@ Click on the model name to learn more about the type of model and use `pretraine
    * - :class:`deepinv.models.RAM`
      - Reconstructor & Denoiser
      - Weights from `Terris et al. <https://github.com/matthieutrs/ram>`_ :footcite:p:`terris2025reconstruct`. Pretrained weights from `RAM HuggingFaceHub <https://huggingface.co/mterris/ram>`_.
+   * - :class:`deepinv.models.RAM2`
+     - Reconstructor & Denoiser
+     - Weights from `Blur Labs <https://github.com/BlurLabsAI/blurlabs>`_. Pretrained weights from `RAM 2 HuggingFaceHub <https://huggingface.co/blurlabs/ram2>`_ (access must be requested).
    * - :class:`deepinv.models.KernelIdentificationNetwork`
      - Kernel identification
      - Weights from `Carbajal et al. <https://github.com/GuillermoCarbajal/J-MKPD>`_ trained on the task of identifying blur kernels from space-varying blurred images.

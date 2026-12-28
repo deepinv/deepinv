@@ -103,9 +103,8 @@ with torch.no_grad():
     x_dpir = model_dpir(y_spyrit / norm, physics_deepinv)
 
 ######################################################################
-# Including reconstruction with :class:`deepinv.models.RAM`:
-model_ram = dinv.models.RAM(pretrained=True, device=device)
-model_ram.sigma_threshold = 1e-1
+# Including reconstruction with :class:`deepinv.models.RAM2`:
+model_ram = dinv.models.RAM2(device=device)
 with torch.no_grad():
     x_ram = model_ram(y_spyrit / norm, physics_deepinv)
 
@@ -123,7 +122,7 @@ dinv.utils.plot(
         "Pseudo-Inverse": x_pinv,
         "TV": x_tv,
         "DPIR": x_dpir,
-        "RAM": x_ram,
+        "RAM2": x_ram,
     },
     subtitles=[
         "PSNR (dB):",

@@ -100,7 +100,7 @@ x = Resize(128)(x)
 x = torch.rot90(x, k=1, dims=[-2, -1])
 y = physics(x)
 
-model = dinv.models.RAM(pretrained=True)
+model = dinv.models.RAM2()
 model_eq = dinv.models.EquivariantDenoiser(model, transform=transform)
 
 with torch.no_grad():
@@ -159,7 +159,7 @@ y = physics(x)
 rotate = dinv.transform.Rotate(multiples=90, positive=True, n_trans=4)
 transform = rotate * dinv.transform.Reflect(dim=[-1], n_trans=2)
 
-model = dinv.models.RAM(pretrained=True)
+model = dinv.models.RAM2()
 model_eq = dinv.models.EquivariantReconstructor(model, transform=transform)
 
 with torch.no_grad():

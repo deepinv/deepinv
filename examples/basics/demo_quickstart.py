@@ -287,11 +287,11 @@ dinv.utils.plot(
 # **reconstructs** images from `y` and knowledge of `physics`.
 #
 # .. tip::
-#     Many models, such as :class:`Reconstruct Anything Model <deepinv.models.RAM>`, are :ref:`pretrained reconstructors <pretrained-models>` and can
+#     Many models, such as :class:`Reconstruct Anything Model 2 <deepinv.models.RAM2>`, are :ref:`pretrained reconstructors <pretrained-models>` and can
 #     be used out of the box. See :ref:`sphx_glr_auto_examples_basics_demo_pretrained_model.py` for a full example.
 #
 
-model = dinv.models.RAM(pretrained=True, device=device)
+model = dinv.models.RAM2(device=device)
 
 x_hat = model(y, physics)
 
@@ -350,8 +350,8 @@ dinv.utils.plot(
 # (e.g. diffusion models), and :ref:`unfolded models <unfolded>`.
 #
 
-# Reconstruct Anything Model foundation model
-model = dinv.models.RAM(pretrained=True, device=device)
+# Reconstruct Anything Model 2 foundation model
+model = dinv.models.RAM2(device=device)
 
 # %%
 # .. tip::
