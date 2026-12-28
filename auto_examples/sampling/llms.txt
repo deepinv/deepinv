@@ -1,0 +1,20 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Diffusion &amp; MCMC](https://deepinv.org/auto_examples/sampling/index.html.md): Main documentation page
+- [Building your custom MCMC sampling algorithm.](https://deepinv.org/auto_examples/sampling/demo_custom_kernel.html.md): This code shows how to build your custom sampling kernel. Here we build a preconditioned Unadjusted ...
+- [Building your diffusion posterior sampling method using SDEs](https://deepinv.org/auto_examples/sampling/demo_diffusion_sde.html.md): This demo shows you how to use
+- [Flow-Matching for posterior sampling and unconditional generation](https://deepinv.org/auto_examples/sampling/demo_flow_matching.html.md): This demo shows you how to perform unconditional image generation and posterior sampling using Flow ...
+- [Noisy data-fidelity terms for diffusion posterior sampling](https://deepinv.org/auto_examples/sampling/demo_noisy_data_fidelity.html.md): This example compares eight approximations of the measurement-matching term
+- [Posterior sampling with DPS, DiffPIR and DDRM](https://deepinv.org/auto_examples/sampling/demo_diffusion_samplers.html.md): This example compares three diffusion posterior samplers on a noisy inpainting problem:
+- [Uncertainty quantification with PnP-ULA.](https://deepinv.org/auto_examples/sampling/demo_sampling.html.md): This code shows you how to use sampling algorithms to quantify uncertainty of a reconstruction
+- [Using state-of-the-art diffusion models from HuggingFace Diffusers with DeepInverse](https://deepinv.org/auto_examples/sampling/demo_diffusers.html.md): This demo shows you how to use our wrapper
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

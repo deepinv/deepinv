@@ -1,0 +1,18 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Basics](https://deepinv.org/auto_examples/basics/index.html.md): Main documentation page
+- [5 minute quickstart tutorial](https://deepinv.org/auto_examples/basics/demo_quickstart.html.md): Follow this example to get started with DeepInverse in under 5 minutes.
+- [Use a pretrained model](https://deepinv.org/auto_examples/basics/demo_pretrained_model.html.md): Follow this example to reconstruct images using a pretrained model in one line.
+- [Use iterative reconstruction algorithms](https://deepinv.org/auto_examples/basics/demo_custom_optim.html.md): Follow this example to reconstruct images using an iterative algorithm.
+- [Bring your own dataset](https://deepinv.org/auto_examples/basics/demo_custom_dataset.html.md): This example shows how to use DeepInverse with your own dataset.
+- [Bring your own physics](https://deepinv.org/auto_examples/basics/demo_custom_physics.html.md): This examples shows you how to use DeepInverse with your own physics.
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

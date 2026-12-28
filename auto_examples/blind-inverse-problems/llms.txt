@@ -1,0 +1,17 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Blind Inverse Problems](https://deepinv.org/auto_examples/blind-inverse-problems/index.html.md): Main documentation page
+- [Blind Richardson-Lucy deconvolution](https://deepinv.org/auto_examples/blind-inverse-problems/demo_blind_richardsonlucy.html.md): This example introduces the Richardson-Lucy algorithm for deconvolution in the blind
+- [Blind deblurring with kernel estimation network](https://deepinv.org/auto_examples/blind-inverse-problems/demo_blind_deblurring.html.md): This example demonstrates blind image deblurring using the pretrained kernel estimation network from
+- [Blind denoising with noise level estimation](https://deepinv.org/auto_examples/blind-inverse-problems/demo_blind_denoising.html.md): This example focuses on blind image Gaussian denoising, i.e. the problem
+- [Calibrating physics operators](https://deepinv.org/auto_examples/blind-inverse-problems/demo_optimizing_physics_parameter.html.md): This demo shows you how to use
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

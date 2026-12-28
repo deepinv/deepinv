@@ -1,0 +1,21 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Unfolded](https://deepinv.org/auto_examples/unfolded/index.html.md): Main documentation page
+- [DEAL denoising and reconstruction](https://deepinv.org/auto_examples/unfolded/demo_deal.html.md): This example shows how to use the Deep Equilibrium Attention Least Squares
+- [Deep Equilibrium (DEQ) algorithms for image deblurring](https://deepinv.org/auto_examples/unfolded/demo_DEQ.html.md): This a toy example to show you how to use DEQ to solve a deblurring problem.
+- [Learned Iterative Soft-Thresholding Algorithm (LISTA) for compressed sensing](https://deepinv.org/auto_examples/unfolded/demo_LISTA.html.md): This example shows how to implement the LISTA algorithm Gregor and LeCun1,
+- [Learned Primal-Dual algorithm for CT scan.](https://deepinv.org/auto_examples/unfolded/demo_learned_primal_dual.html.md): Implementation of the Unfolded Primal-Dual algorithm from Adler and Öktem1.
+- [Learned iterative custom prior](https://deepinv.org/auto_examples/unfolded/demo_custom_prior_unfolded.html.md): This example shows how to implement a learned unrolled proximal gradient descent algorithm with a cu...
+- [Reducing the memory and computational complexity of unfolded network training](https://deepinv.org/auto_examples/unfolded/demo_unfolded_constant_memory.html.md): Some unfolded architectures rely on a least-squares solver to compute the proximal step w.r.t. the d...
+- [Unfolded Chambolle-Pock for constrained image inpainting](https://deepinv.org/auto_examples/unfolded/demo_unfolded_constrained_LISTA.html.md): Image inpainting consists in solving $y = Ax$ where $A$ is a mask operator.
+- [Vanilla Unfolded algorithm for super-resolution](https://deepinv.org/auto_examples/unfolded/demo_vanilla_unfolded.html.md): This is a simple example to show how to use vanilla unfolded Plug-and-Play.
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

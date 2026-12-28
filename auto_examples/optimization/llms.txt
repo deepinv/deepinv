@@ -1,0 +1,22 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [Optimization](https://deepinv.org/auto_examples/optimization/index.html.md): Main documentation page
+- [3D denoising of brain MRI with wavelet and TV priors](https://deepinv.org/auto_examples/optimization/demo_3D_denoising.html.md): This example shows how to use variational 3D denoisers for denoising a 3D image. We first apply a st...
+- [Expected Patch Log Likelihood (EPLL) for Denoising and Inpainting](https://deepinv.org/auto_examples/optimization/demo_epll.html.md): In this example we use the expected patch log likelihood (EPLL) prior Zoran and Weiss1.
+- [Image deblurring with Total-Variation (TV) prior](https://deepinv.org/auto_examples/optimization/demo_TV_minimisation.html.md): This example shows how to use a standard TV prior for image deblurring. The problem writes as $y = A...
+- [Image deblurring with custom deep explicit prior.](https://deepinv.org/auto_examples/optimization/demo_custom_prior.html.md): In this example, we show how to solve a deblurring inverse problem using an explicit prior.
+- [Image inpainting with wavelet prior](https://deepinv.org/auto_examples/optimization/demo_wavelet_prior.html.md): This example shows how to use a standard wavelet prior for image inpainting. The problem writes as $...
+- [Multispectral demosaicing from raw sensor data](https://deepinv.org/auto_examples/optimization/demo_multispectral_demosaicing.html.md): This example reconstructs a full-resolution multispectral image from raw snapshot
+- [Patch priors for limited-angle computed tomography](https://deepinv.org/auto_examples/optimization/demo_patch_priors_CT.html.md): In this example we use patch priors for limited angle computed tomography. More precisely, we consid...
+- [Poisson Inverse Problems with Maximum-Likelihood Expectation-Maximization (MLEM)](https://deepinv.org/auto_examples/optimization/demo_poisson_mlem.html.md): This example demonstrates how to solve Poisson inverse problems using the
+- [Reconstructing an image using the deep image prior.](https://deepinv.org/auto_examples/optimization/demo_dip.html.md): This code shows how to reconstruct a noisy and incomplete image using the deep image prior.
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.

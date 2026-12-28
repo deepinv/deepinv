@@ -1,0 +1,22 @@
+# deepinv
+
+> DeepInverse is the leading open-source PyTorch-based library for solving imaging inverse problems with deep learning. It provides imaging operators, pretrained reconstruction networks and denoisers, plug-and-play and unfolded optimization, sampling algorithms, training losses and datasets.
+
+deepinverse contributors 2026
+
+## Pages in this subsection
+
+- [External Libraries](https://deepinv.org/auto_examples/external-libraries/index.html.md): Main documentation page
+- [Loading scientific images](https://deepinv.org/auto_examples/external-libraries/demo_io.html.md): This example presents the various input/output functions provided by DeepInverse
+- [Low-dose CT with ASTRA backend and Total-Variation (TV) prior](https://deepinv.org/auto_examples/external-libraries/demo_astra_tomography.html.md): This example shows how to use the Astra tomography toolbox with deepinv, a popular toolbox for tomog...
+- [Low-intensity STED fluorescence microscopy denoising](https://deepinv.org/auto_examples/external-libraries/demo_microscopy_denoising.html.md): This example shows how to denoise low-intensity STED fluorescence microscopy
+- [Radio interferometric imaging with deepinverse](https://deepinv.org/auto_examples/external-libraries/demo_ri_basic.html.md): In this example, we investigate a simple 2D Radio Interferometry (RI) imaging task with deepinverse.
+- [Reconstruct accelerated non-Cartesian breast MRI acquisition data](https://deepinv.org/auto_examples/external-libraries/demo_mrinufft_breast.html.md): This example reconstructs raw non-Cartesian multicoil kspace data from the FastMRI breast dataset 1,...
+- [Reconstruct real CT sinograms with the 2DeteCT benchmark](https://deepinv.org/auto_examples/external-libraries/demo_astra_2detect.html.md): We demonstrate image reconstruction of acquired CT projection data in sparse-view, limited-angle
+- [Single-pixel imaging with Spyrit](https://deepinv.org/auto_examples/external-libraries/demo_connect_spyrit.html.md): This example shows how to use Spyrit linear models and measurements with DeepInverse.
+- [Ultrasound regularized beamforming with zea toolbox](https://deepinv.org/auto_examples/external-libraries/demo_zea_ultrasound.html.md): This example shows how to use the zea
+- [Using HuggingFace datasets](https://deepinv.org/auto_examples/external-libraries/demo_hf_dataset.html.md): This example shows how to load and prepare properly a HuggingFace dataset
+
+## Optional
+
+- [Top-level llms.txt](https://deepinv.org/llms.txt): Complete documentation index.
