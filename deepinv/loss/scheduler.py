@@ -19,6 +19,15 @@ class BaseLossScheduler(Loss):
         self.losses = loss
         self.rng = generator if generator is not None else Generator()
 
+    @property
+    def requires_train_mode(self) -> bool:
+        r"""``True`` if any of the wrapped losses requires train mode during evaluation."""
+        return any(
+            getattr(l, "requires_train_mode", False)
+            for loss in self.losses
+            for l in (loss if isinstance(loss, (list, tuple)) else [loss])
+        )
+
     def schedule(self, epoch: int) -> list[Loss]:
         r"""
         Return selected losses based on defined schedule, optionally based on current epoch.

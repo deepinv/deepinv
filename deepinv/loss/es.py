@@ -94,6 +94,7 @@ class EquivariantSplittingLoss(Loss):
 
     consistency_loss: Loss
     prediction_loss: Loss
+    requires_train_mode = True
 
     def __init__(
         self,

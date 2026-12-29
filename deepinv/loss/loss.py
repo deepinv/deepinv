@@ -18,7 +18,25 @@ class Loss(torch.nn.Module):
 
     Sets a template for the loss functions, whose forward method must follow the input parameters in
     :func:`deepinv.loss.Loss.forward`.
+
+    .. attribute:: requires_train_mode
+
+        :type: bool
+        :value: False
+
+        If ``True``, the :class:`deepinv.Trainer` runs the model in train mode when computing
+        this loss on the evaluation set (the forward pass is still run without gradient).
+        This is required by self-supervised losses whose adapted model only produces the
+        stochastic behaviour the loss relies on in train mode (e.g. :class:`SplittingLoss`,
+        :class:`R2RLoss`). Custom self-supervised losses with the same requirement should set
+        ``requires_train_mode = True``. Supervised losses should leave the default ``False``
+        so that evaluation losses are computed with the model in eval mode.
+
+        When several losses are used, the trainer shares a single forward pass between them: if
+        any loss requires train mode, all losses are computed on the train-mode output.
     """
+
+    requires_train_mode: bool = False
 
     def __init__(self):
         super(Loss, self).__init__()
@@ -100,6 +118,11 @@ class StackedPhysicsLoss(Loss):
     def __init__(self, losses):
         super(StackedPhysicsLoss, self).__init__()
         self.losses = losses
+
+    @property
+    def requires_train_mode(self) -> bool:
+        r"""``True`` if any of the wrapped losses requires train mode during evaluation."""
+        return any(getattr(l, "requires_train_mode", False) for l in self.losses)
 
     def forward(
         self,
