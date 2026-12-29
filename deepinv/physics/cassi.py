@@ -5,7 +5,6 @@ from torch.nn.functional import pad
 
 from deepinv.physics.forward import LinearPhysics
 from deepinv.physics.generator import BernoulliSplittingMaskGenerator
-from deepinv.physics.functional.convolution import conv2d
 
 
 class CompressiveSpectralImaging(LinearPhysics):
@@ -33,7 +32,8 @@ class CompressiveSpectralImaging(LinearPhysics):
 
     For more details see e.g. the paper :footcite:t:`choi2017high`.
 
-    The implementation is a type of linear physics as it is not completely decomposable due to edge effects and different scaling.
+    For a fixed coded aperture, CASSI is linear in the input. The operator is implemented
+    as :class:`LinearPhysics` with an explicit forward map and exact adjoint.
 
     |sep|
 
@@ -127,17 +127,16 @@ class CompressiveSpectralImaging(LinearPhysics):
         :param torch.Tensor x: input image of shape (B,C,H,W)
         :param bool un: if ``True``, unshear in opposite direction.
         """
-        H, W = x.shape[-2:]
-
-        # Construct kernel
-        ker = torch.zeros_like(x)
-        for i in range(self.C):
-            if self.shear_dir == "h":
-                ker[:, i, (H - 1) // 2 - 0 + (-i if un else i), (W - 1) // 2 - 0] = 1
-            elif self.shear_dir == "w":
-                ker[:, i, (H - 1) // 2 - 0, (W - 1) // 2 - 0 + (-i if un else i)] = 1
-
-        return conv2d(x, ker, padding="constant")
+        dim = 2 if self.shear_dir == "h" else 3
+        x = x.movedim(dim, 2)
+        n = x.shape[2]
+        out = torch.zeros_like(x)
+        for i in range(min(self.C, n)):
+            if un:
+                out[:, i, : n - i] = x[:, i, i:]
+            else:
+                out[:, i, i:] = x[:, i, : n - i]
+        return out.movedim(2, dim)
 
     def flatten(self, x: Tensor) -> Tensor:
         """Average over channel dimension

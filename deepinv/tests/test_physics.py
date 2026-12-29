@@ -2161,6 +2161,51 @@ def test_CASSI(shear_dir, imsize, device, multispectral_channels, rng, cassi_mod
     assert x_hat.shape == x.shape
 
 
+@pytest.mark.parametrize("shear_dir", ["h", "w"])
+@pytest.mark.parametrize("mode", ["ss", "sd"])
+@pytest.mark.parametrize("img_size", [(4, 8, 8), (4, 9, 9)])
+def test_CASSI_shear(img_size, mode, shear_dir, device, rng):
+    C, H, W = img_size
+    mask = torch.ones(1, C, H, W, device=device)
+    physics = dinv.physics.CompressiveSpectralImaging(
+        img_size, mask=mask, mode=mode, shear_dir=shear_dir, device=device
+    )
+    x = torch.zeros_like(mask)
+    x[0, -1, H // 2, W // 2] = 1
+    dh = C - 1 if mode == "sd" and shear_dir == "h" else 0
+    dw = C - 1 if mode == "sd" and shear_dir == "w" else 0
+    expected = torch.zeros(1, 1, H + dh, W + dw, device=device)
+    expected[0, 0, H // 2 + dh, W // 2 + dw] = 1 / C
+    torch.testing.assert_close(physics.A(x), expected)
+
+    if mode == "sd":
+        x = torch.rand(mask.shape, device=device, generator=rng)
+        torch.testing.assert_close(physics.A(x).sum(), x.sum() / C)
+
+
+@pytest.mark.parametrize("shear_dir", ["h", "w"])
+@pytest.mark.parametrize("mode", ["ss", "sd"])
+@pytest.mark.parametrize("img_size", [(4, 8, 8), (4, 9, 9)])
+def test_CASSI_batched_adjoint(img_size, mode, shear_dir, device, rng):
+    x = torch.rand(2, *img_size, device=device, generator=rng)
+    mask = torch.rand(x.shape, device=device, generator=rng) > 0.5
+    physics = dinv.physics.CompressiveSpectralImaging(
+        img_size, mask=mask, mode=mode, shear_dir=shear_dir, device=device
+    )
+    Ax = physics.A(x)
+    y = torch.rand(Ax.shape, device=device, generator=rng)
+    Aty = physics.A_adjoint(y)
+    torch.testing.assert_close((Ax * y).sum(), (x * Aty).sum(), rtol=1e-5, atol=0)
+
+    for i in range(x.shape[0]):
+        sample = slice(i, i + 1)
+        single = dinv.physics.CompressiveSpectralImaging(
+            img_size, mask=mask[sample], mode=mode, shear_dir=shear_dir, device=device
+        )
+        torch.testing.assert_close(Ax[sample], single.A(x[sample]))
+        torch.testing.assert_close(Aty[sample], single.A_adjoint(y[sample]))
+
+
 def test_unmixing(device):
     physics = dinv.physics.HyperSpectralUnmixing(
         M=torch.tensor(
