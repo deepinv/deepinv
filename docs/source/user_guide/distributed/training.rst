@@ -12,12 +12,9 @@ The API is the same as for :ref:`distributed reconstruction <distributed-reconst
 1. :class:`deepinv.distributed.DistributedContext` manages the processes and devices
 2. :func:`deepinv.distributed.distribute` converts deepinv objects to distributed versions
 
-.. note::
-
-    This is different from `data-parallel training offered by pytorch <https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html>`_.
-    In data parallelism, each GPU sees different images. Here, each rank works on different parts of
-    the same image or volume. Therefore, all ranks should usually iterate
-    over the same minibatches.
+By default, all ranks work on different parts of the same image or volume. This can be combined with
+`data-parallel training offered by pytorch <https://docs.pytorch.org/tutorials/intermediate/ddp_tutorial.html>`_ (DDP),
+where groups of ranks work on different images, see `Data Parallelism`_.
 
 .. warning::
 
@@ -100,6 +97,52 @@ framework distributes their data-fidelity terms, tiled denoisers, and trainable
 algorithm parameters.
 
 
+Data Parallelism
+----------------
+
+Once a sample fits on a few GPUs, it is usually faster to use the remaining GPUs to
+process other samples in parallel. Set ``inner_world_size`` to the number of
+processes working on the same sample, ideally the smallest one that fits in memory:
+
+.. code-block:: python
+
+    with DistributedContext(inner_world_size=4, seed=0) as ctx:
+        sampler = ctx.distributed_data_sampler(dataset)
+        train_loader = torch.utils.data.DataLoader(dataset, sampler=sampler)
+
+        model = distribute(model, ctx, patch_size=256, overlap=64)
+        model = ctx.distributed_data_parallel(model)
+
+With 32 processes, this creates 8 inner groups, ``[0, 1, 2, 3]``, ``[4, 5, 6, 7]``, etc.
+Each group works on its own sample, and gradients are synchronized across all processes.
+The position of a process is given by ``ctx.inner_rank`` (within its group) and
+``ctx.dp_rank`` (index of its group).
+
+- Always use :meth:`ctx.distributed_data_parallel <deepinv.distributed.DistributedContext.distributed_data_parallel>`
+  instead of wrapping the model with :class:`torch.nn.parallel.DistributedDataParallel` yourself,
+  otherwise gradients are not synchronized correctly. Standard DDP options can be passed as keyword arguments.
+- Trainable parameters must belong to the wrapped model. Other distributed parameters are only
+  synchronized within the inner group.
+- Higher-order gradients (``create_graph=True``) are not supported with DDP and raise an error.
+
+**Gradient reduction**: gradients are averaged across processes by default. Use
+``DistributedContext(gradient_reduction="sum")`` to sum them instead. This is not available
+with ``inner_world_size=1``, as PyTorch DDP always averages gradients.
+
+**Validation metrics**: each group only sees a part of the validation set. Use
+:meth:`ctx.sync_metric <deepinv.distributed.DistributedContext.sync_metric>` to gather the
+scores of all groups:
+
+.. code-block:: python
+
+    metric = ctx.sync_metric(dinv.metric.PSNR())
+
+.. note::
+
+    See :ref:`sphx_glr_auto_examples_distributed_demo_hierarchical_training.py`
+    for a complete example.
+
+
 Simple Training Pattern
 -----------------------
 
@@ -159,8 +202,8 @@ bars, it is usually best to do the visible work only on rank 0.
 Data Loading
 ------------
 
-Because the framework distributes one inverse problem across ranks, the
-dataloader should usually return the same batch on every rank.
+Without data parallelism, the dataloader should return the same batch on every
+rank because the full distributed world cooperates on one inverse problem.
 
 In practice:
 
@@ -169,10 +212,12 @@ In practice:
 - Move both images and measurements to ``ctx.device``.
 - If measurements are stored as a list or :class:`deepinv.utils.TensorList`, move each tensor to the device.
 
-This is different from Pytorch's data parallelism, where each process receives
-different samples and gradients are synchronized only between model replicas.
-There's no need for custom data loaders or samplers for the distributed framework,
-as long as all ranks operate on the same image/volume.
+With `Data Parallelism`_, use :meth:`ctx.distributed_data_sampler <deepinv.distributed.DistributedContext.distributed_data_sampler>`
+instead, which gives the same samples to all ranks of an inner group and different ones to each group.
+Call ``sampler.set_epoch(epoch)`` at the start of each epoch to reshuffle the data.
+
+Ranks of the same inner group also share the same random seed. If they do not make the same random
+calls (e.g., random masks or noise), generate the values on inner rank 0 and broadcast them.
 
 How Backward Works
 ------------------

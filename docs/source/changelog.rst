@@ -22,6 +22,7 @@ New Features
 - Add dtype attribute to :class:`deepinv.utils.TensorList` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add stagnation tolerance to all linear solvers, default via precision-type (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add :class:`deepinv.utils.TensorList` support to :func:`deepinv.optim.linear.conjugate_gradient` and :func:`deepinv.optim.linear.lsqr` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add data-parallel training (``inner_world_size``) to :class:`deepinv.distributed.DistributedContext` and pre-sharded physics (``from_shard=True``) to :func:`deepinv.distributed.distribute` (:gh:`1547` by `Benoît Malézieux`_ and `Triem Phan`_)
 
 Changed
 ^^^^^^^
@@ -824,3 +825,4 @@ Changed
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
 .. _Alex Chudasama: https://github.com/AlexStillAlex
+.. _Triem Phan: https://github.com/triem1998

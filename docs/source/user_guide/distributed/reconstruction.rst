@@ -212,6 +212,34 @@ How It Works
 2. **Parallel Forward**: Each process computes :math:`A_i(x)` for its local operators
 3. **Parallel Adjoint**: Each process computes local adjoints, then results are summed via ``all_reduce``
 
+Pre-sharded Physics
+~~~~~~~~~~~~~~~~~~~
+
+If building all operators on every process is too expensive, use ``from_shard=True`` to only pass the operators of the current process:
+
+.. code-block:: python
+
+    # local_physics[k] and local_y[k] correspond to the global operator global_indices[k]
+    dist_physics = distribute(
+        local_physics,
+        ctx,
+        type_object="linear_physics",
+        from_shard=True,
+        num_operators=32,  # total number of operators
+        global_indices=global_indices,
+    )
+
+    # Measurements also stay local
+    dist_data_fidelity = distribute(L2(), ctx)
+    grad = dist_data_fidelity.grad(x, local_y, dist_physics)
+
+- Each operator must belong to exactly one process. This is checked when calling :func:`deepinv.distributed.distribute`, so all processes must call it.
+- A process without operators passes empty lists for the operators, indices and measurements, and must set ``type_object``.
+- :meth:`deepinv.distributed.framework.DistributedDataFidelity.prox` is not supported.
+
+.. note::
+    Check out the :ref:`sharded physics example <sphx_glr_auto_examples_distributed_demo_sharded_physics.py>` for a complete demo.
+
 Input Formats
 ~~~~~~~~~~~~~
 
@@ -503,6 +531,7 @@ See Also
 - **Examples**: 
 
   - :ref:`sphx_glr_auto_examples_distributed_demo_physics_distributed.py`
+  - :ref:`sphx_glr_auto_examples_distributed_demo_sharded_physics.py`
   - :ref:`sphx_glr_auto_examples_distributed_demo_denoiser_distributed.py`
   - :ref:`sphx_glr_auto_examples_distributed_demo_pnp_distributed.py`
 

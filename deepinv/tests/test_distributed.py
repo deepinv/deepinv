@@ -26,7 +26,7 @@ import platform
 import torch.multiprocessing as mp
 from typing import Callable, Any
 
-from deepinv.physics import Blur, GaussianNoise
+from deepinv.physics import Blur, GaussianNoise, LinearPhysics
 from deepinv.physics.functional import gaussian_blur
 from deepinv.physics.forward import StackedLinearPhysics
 from deepinv.utils.tensorlist import TensorList
@@ -35,11 +35,16 @@ from deepinv.models.drunet import DRUNet
 from deepinv.optim import L2, L1, PGD
 from deepinv.optim.data_fidelity import StackedPhysicsDataFidelity
 from deepinv.optim.prior import PnP
+from deepinv.loss.metric import PSNR
 from deepinv.distributed.framework import (
     DistributedContext,
     DistributedStackedLinearPhysics,
     DistributedProcessing,
     DistributedDataFidelity,
+    DistributedReplicatedParameters,
+)
+from deepinv.distributed.framework.distributed_utils import (
+    DistributedGradientSync,
 )
 from deepinv.distributed.distribute import (
     distribute,
@@ -1230,6 +1235,362 @@ def test_distributed_context_collectives(device_config):
         _test_distributed_context_collectives_worker, device_config, test_args
     )
     assert all(r == "success" for r in results)
+
+
+def _test_hierarchical_parallelism_worker(rank, world_size, args):
+    """Exercise both dimensions of a two-by-two CPU process topology."""
+    with DistributedContext(device_mode="cpu", inner_world_size=2, seed=123) as ctx:
+        assert ctx.global_rank == rank
+        assert ctx.global_world_size == world_size
+        assert ctx.rank == rank
+        assert ctx.world_size == world_size
+        assert ctx.inner_rank == rank % 2
+        assert ctx.inner_world_size == 2
+        assert ctx.dp_rank == rank // 2
+        assert ctx.dp_world_size == 2
+        assert ctx.inner_group_ranks == ([0, 1] if rank < 2 else [2, 3])
+
+        # Context collectives default to the row/inner group.
+        inner_value = torch.tensor(float(rank + 1))
+        inner_sum = ctx.all_reduce(inner_value)
+        assert inner_sum.item() == (3.0 if rank < 2 else 7.0)
+
+        # The raw column group remains available for explicit operations.
+        dp_value = torch.tensor(float(rank + 1))
+        dp_sum = ctx.all_reduce(dp_value, group=ctx.dp_group)
+        assert dp_sum.item() == (4.0 if rank % 2 == 0 else 6.0)
+
+        broadcast_value = torch.tensor(float(rank) if ctx.inner_rank == 0 else -1.0)
+        ctx.broadcast(broadcast_value, src=0)
+        assert broadcast_value.item() == float((rank // 2) * 2)
+
+        assert ctx.local_indices(6) == list(range(ctx.inner_rank, 6, 2))
+
+        # Explicit hierarchical mode seeds by replica: equal within a row and
+        # different between independent samples.
+        random_value = torch.rand(1).item()
+
+        dataset = list(range(8))
+        sampler = ctx.distributed_data_sampler(dataset, shuffle=False)
+        sample_indices = list(iter(sampler))
+        expected_indices = [0, 2, 4, 6] if ctx.dp_rank == 0 else [1, 3, 5, 7]
+        assert sample_indices == expected_indices
+
+        # A real DeepInv gather must stay inside the row. Distinct replica inputs
+        # make accidental communication through the global world observable.
+        physics_list = create_test_physics_list(ctx.device, num_operators=2)
+        distributed_physics = distribute(physics_list, ctx, gather_strategy="broadcast")
+        physics_input = torch.full((1, 1, 8, 8), float(ctx.dp_rank + 1))
+        distributed_outputs = distributed_physics.A(physics_input)
+        reference_outputs = [physics.A(physics_input) for physics in physics_list]
+        assert all(
+            torch.allclose(actual, expected)
+            for actual, expected in zip(
+                distributed_outputs, reference_outputs, strict=True
+            )
+        )
+
+        # Compose DeepInv's inner replicated-gradient synchronization with DDP's
+        # outer averaging. Replica inputs are 1/2, inner multipliers are 1/2:
+        # mean_inner(mean_dp(input)) = 2.25.
+        model = torch.nn.Linear(1, 1, bias=False)
+        DistributedReplicatedParameters(ctx, model.parameters())
+        model = ctx.distributed_data_parallel(model)
+        assert isinstance(model, torch.nn.parallel.DistributedDataParallel)
+        x = torch.tensor([[float((ctx.dp_rank + 1) * (ctx.inner_rank + 1))]])
+        model(x).sum().backward()
+        parameter = next(model.parameters())
+        assert torch.allclose(parameter.grad, torch.tensor([[2.25]]))
+
+        return {
+            "rank": rank,
+            "random_value": random_value,
+            "sample_indices": sample_indices,
+            "gradient": parameter.grad.item(),
+        }
+
+
+def test_hierarchical_parallelism():
+    """Test row-wise DeepInv distribution and column-wise data parallelism."""
+    if platform.system() == "Windows":
+        pytest.skip("Gloo multi-process tests are not supported on Windows")
+    config = {"device_mode": "cpu", "world_size": 4, "skip_reason": None}
+    results = run_distributed_test(
+        _test_hierarchical_parallelism_worker,
+        config,
+        timeout_per_rank=20.0,
+    )
+
+    assert results[0]["random_value"] == results[1]["random_value"]
+    assert results[2]["random_value"] == results[3]["random_value"]
+    assert results[0]["random_value"] != results[2]["random_value"]
+    assert results[0]["sample_indices"] == results[1]["sample_indices"]
+    assert results[2]["sample_indices"] == results[3]["sample_indices"]
+    assert all(result["gradient"] == pytest.approx(2.25) for result in results)
+
+
+def test_distributed_context_invalid_inner_world_size():
+    """The inner process count must be positive and divide the global world."""
+    with pytest.raises(ValueError, match="positive integer"):
+        DistributedContext(inner_world_size=0)
+    with pytest.raises(ValueError, match="gradient_reduction"):
+        DistributedContext(gradient_reduction="median")
+    with pytest.raises(ValueError, match="must divide"):
+        with DistributedContext(device_mode="cpu", inner_world_size=2):
+            pass
+
+
+def _test_ddp_worker(rank, world_size, args):
+    with DistributedContext(
+        device_mode="cpu",
+        inner_world_size=args["inner_world_size"],
+        gradient_reduction=args["reduction"],
+    ) as ctx:
+        denoiser = TrainableDenoiser().to(ctx.device)
+        distributed = distribute(
+            denoiser, ctx, tiling_dims=(-2, -1), patch_size=8, overlap=0
+        )
+        model = ctx.distributed_data_parallel(distributed)
+        # DDP is only used with several replicas.
+        assert (model is distributed) == (ctx.dp_world_size == 1)
+
+        # One image per replica, shared by the ranks of an inner group.
+        # It must vary spatially, otherwise all tiles are identical.
+        x = torch.arange(256.0, device=ctx.device).reshape(1, 1, 16, 16) / 255.0
+        model(x * (ctx.dp_rank + 1)).square().sum().backward()
+
+        # Single-process reference: mean loss over the images of all replicas.
+        reference = TrainableDenoiser().to(ctx.device)
+        strategy = create_strategy(
+            x.shape, tiling_dims=(-2, -1), patch_size=8, overlap=0
+        )
+        reference_loss = 0.0
+        indices = list(range(strategy.get_num_patches()))
+        for replica in range(ctx.dp_world_size):
+            pairs = strategy.get_local_patches(x * (replica + 1), indices)
+            processed = [reference(patch) for _, patch in pairs]
+            output = torch.zeros_like(x)
+            strategy.reduce_patches(output, list(zip(indices, processed, strict=True)))
+            reference_loss = reference_loss + output.square().sum() / ctx.dp_world_size
+        reference_loss.backward()
+
+        return {
+            "gradient": [p.grad.flatten().tolist() for p in denoiser.parameters()],
+            "reference": [p.grad.flatten().tolist() for p in reference.parameters()],
+        }
+
+
+@pytest.mark.parametrize(
+    "world_size,inner_world_size,reduction",
+    [
+        (4, 2, "mean"),
+        (4, 2, "sum"),
+        (2, 2, "mean"),  # no DDP
+        (2, 2, "sum"),
+        (2, 1, "mean"),  # only DDP
+    ],
+)
+def test_ddp_gradients(world_size, inner_world_size, reduction):
+    """All ranks must have the same gradient as a single process."""
+    config = {"device_mode": "cpu", "world_size": world_size, "skip_reason": None}
+    results = run_distributed_test(
+        _test_ddp_worker,
+        config,
+        {"inner_world_size": inner_world_size, "reduction": reduction},
+        timeout_per_rank=30.0,
+    )
+    factor = world_size if reduction == "sum" else 1
+    for result in results:
+        for grad, reference in zip(
+            result["gradient"], result["reference"], strict=True
+        ):
+            assert grad == pytest.approx([factor * value for value in reference])
+
+
+def _test_ddp_invalid_inputs_worker(rank, world_size, args):
+    with DistributedContext(
+        device_mode="cpu", inner_world_size=1, gradient_reduction="sum"
+    ) as ctx:
+        with pytest.raises(TypeError, match="expects a torch.nn.Module"):
+            ctx.distributed_data_parallel(torch.nn.Parameter(torch.ones(1)))
+        with pytest.raises(ValueError, match="not supported with pure DDP"):
+            ctx.distributed_data_parallel(torch.nn.Linear(1, 1))
+        return "success"
+
+
+def test_ddp_invalid_inputs():
+    """DDP needs a module, and cannot sum gradients without inner groups."""
+    config = {"device_mode": "cpu", "world_size": 2, "skip_reason": None}
+    results = run_distributed_test(
+        _test_ddp_invalid_inputs_worker, config, timeout_per_rank=20.0
+    )
+    assert results == ["success", "success"]
+
+
+class _MultiLayerDenoiser(Denoiser):
+    """Small multi-parameter denoiser used to exercise several DDP buckets."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = torch.nn.Sequential(
+            torch.nn.Conv2d(1, 2, 3, padding=1),
+            torch.nn.SiLU(),
+            torch.nn.Conv2d(2, 2, 3, padding=1),
+            torch.nn.SiLU(),
+            torch.nn.Conv2d(2, 1, 3, padding=1),
+        )
+        with torch.no_grad():
+            for parameter in self.parameters():
+                parameter.fill_(0.03)
+
+    def forward(self, x, sigma=None, **kwargs):
+        return self.layers(x)
+
+
+class _RepeatedProcessor(torch.nn.Module):
+    """Call one distributed processor repeatedly as in an unrolled iteration."""
+
+    def __init__(self, processor):
+        super().__init__()
+        self.processor = processor
+
+    def forward(self, x):
+        return self.processor(self.processor(x))
+
+
+def _test_ddp_repeated_processor_worker(rank, world_size, args):
+    with DistributedContext(device_mode="cpu", inner_world_size=2) as ctx:
+        denoiser = _MultiLayerDenoiser().to(ctx.device)
+        processor = distribute(
+            denoiser, ctx, tiling_dims=(-2, -1), patch_size=8, overlap=0
+        )
+        model = _RepeatedProcessor(processor)
+        model = ctx.distributed_data_parallel(model, bucket_cap_mb=0.0001)
+        x = torch.linspace(0.0, 1.0, 256, device=ctx.device).reshape(1, 1, 16, 16)
+
+        # The second iteration lets DDP rebuild its initial bucket while the
+        # repeated processor calls exercise graph-task callback deduplication.
+        for step in range(2):
+            model.zero_grad(set_to_none=True)
+            scale = float((ctx.dp_rank + 1) * (step + 1))
+            model(x * scale).square().mean().backward()
+
+        return torch.cat(
+            [parameter.grad.flatten() for parameter in denoiser.parameters()]
+        ).tolist()
+
+
+def test_ddp_repeated_processor_and_small_buckets():
+    """Repeated parameter use and small buckets must synchronize every rank."""
+    config = {"device_mode": "cpu", "world_size": 4, "skip_reason": None}
+    gradients = run_distributed_test(
+        _test_ddp_repeated_processor_worker, config, timeout_per_rank=30.0
+    )
+    assert any(abs(value) > 0 for value in gradients[0])
+    for gradient in gradients[1:]:
+        assert gradient == pytest.approx(gradients[0])
+
+
+def _test_ddp_empty_inner_rank_worker(rank, world_size, args):
+    with DistributedContext(device_mode="cpu", inner_world_size=3) as ctx:
+        denoiser = _MultiLayerDenoiser().to(ctx.device)
+        reference = _MultiLayerDenoiser().to(ctx.device)
+        # 2 patches for 3 inner ranks: the last one has no work.
+        model = distribute(denoiser, ctx, tiling_dims=(-1,), patch_size=8, overlap=0)
+        model = ctx.distributed_data_parallel(
+            model, find_unused_parameters=args["find_unused_parameters"]
+        )
+        x = torch.linspace(0.0, 1.0, 256, device=ctx.device).reshape(1, 1, 16, 16)
+
+        # DDP rebuilds its buckets after the first iteration.
+        for _ in range(2):
+            model.zero_grad()
+            model(x * (ctx.dp_rank + 1)).square().mean().backward()
+
+        loss = 0.0
+        for replica in range(ctx.dp_world_size):
+            patches = (x * (replica + 1)).split(8, dim=-1)
+            output = torch.cat([reference(patch) for patch in patches], dim=-1)
+            loss = loss + output.square().mean() / ctx.dp_world_size
+        loss.backward()
+
+        for p, p_ref in zip(denoiser.parameters(), reference.parameters(), strict=True):
+            assert torch.allclose(p.grad, p_ref.grad, atol=1e-6)
+        return "success"
+
+
+@pytest.mark.parametrize("find_unused_parameters", [False, True])
+def test_ddp_empty_inner_rank(find_unused_parameters):
+    """Ranks without patches must still get the same gradient as a single process."""
+    config = {"device_mode": "cpu", "world_size": 6, "skip_reason": None}
+    results = run_distributed_test(
+        _test_ddp_empty_inner_rank_worker,
+        config,
+        {"find_unused_parameters": find_unused_parameters},
+        timeout_per_rank=30.0,
+    )
+    assert results == ["success"] * 6
+
+
+def _test_ddp_rejects_higher_order_worker(rank, world_size, args):
+    """DDP bucket collectives must not silently claim higher-order support."""
+    with DistributedContext(device_mode="cpu", inner_world_size=2) as ctx:
+        denoiser = TrainableDenoiser().to(ctx.device)
+        model = distribute(denoiser, ctx, tiling_dims=(-2, -1), patch_size=8, overlap=0)
+        model = ctx.distributed_data_parallel(model)
+        x = torch.ones(1, 1, 16, 16, device=ctx.device, requires_grad=True)
+        with pytest.raises(RuntimeError, match="Higher-order gradients"):
+            model(x).square().sum().backward(create_graph=True)
+        return "success"
+
+
+def test_ddp_rejects_higher_order_gradients():
+    """DDP must fail clearly instead of returning invalid meta-gradients."""
+    config = {"device_mode": "cpu", "world_size": 4, "skip_reason": None}
+    results = run_distributed_test(
+        _test_ddp_rejects_higher_order_worker,
+        config,
+        timeout_per_rank=30.0,
+    )
+    assert results == ["success"] * 4
+
+
+def _test_gradient_reduction_higher_order_worker(rank, world_size, args):
+    """Differentiate through an explicitly normalized DeepInv collective."""
+    with DistributedContext(
+        device_mode="cpu",
+        inner_world_size=world_size,
+        gradient_reduction=args["reduction"],
+    ) as ctx:
+        x = torch.tensor(float(rank + 1), device=ctx.device, requires_grad=True)
+        synchronized = DistributedGradientSync.apply(x, ctx)
+        grad1 = torch.autograd.grad(synchronized.pow(3) / 3.0, x, create_graph=True)[0]
+        grad2 = torch.autograd.grad(grad1, x)[0]
+        return grad1.item(), grad2.item()
+
+
+@pytest.mark.parametrize(
+    ("reduction", "expected_grad1", "expected_grad2"),
+    [
+        ("mean", 2.5, [3.0, 3.0]),
+        ("sum", 5.0, [12.0, 12.0]),
+    ],
+)
+def test_gradient_reduction_is_invariant_for_higher_order(
+    reduction, expected_grad1, expected_grad2
+):
+    """SUM/mean semantics must not change when create_graph is enabled."""
+    config = {"device_mode": "cpu", "world_size": 2, "skip_reason": None}
+    results = run_distributed_test(
+        _test_gradient_reduction_higher_order_worker,
+        config,
+        {"reduction": reduction},
+        timeout_per_rank=20.0,
+    )
+    assert [result[0] for result in results] == pytest.approx(
+        [expected_grad1, expected_grad1]
+    )
+    assert [result[1] for result in results] == pytest.approx(expected_grad2)
 
 
 # =============================================================================
@@ -2545,3 +2906,286 @@ def test_distributed_processor_backward_multiple_calls(device_config):
         _test_processor_backward_multiple_calls_worker, device_config, test_args
     )
     assert all(r == "success" for r in results)
+
+
+# =============================================================================
+# Pre-sharded Physics Tests
+# =============================================================================
+
+
+def _test_sharded_physics_worker(rank, world_size, args):
+    """Exercise arbitrary and empty ownership with local measurements."""
+    with DistributedContext(device_mode="cpu", seed=7, seed_offset=False) as ctx:
+        ownership = args["ownership"]
+        local_indices = ownership[rank]
+        # LinearPhysics instances with distinct scales make global ordering visible.
+        all_physics = [
+            LinearPhysics(
+                A=lambda x, scale=index + 1: scale * x,
+                A_adjoint=lambda y, scale=index + 1: scale * y,
+            ).to(ctx.device)
+            for index in range(args["num_operators"])
+        ]
+        local = [all_physics[i] for i in local_indices]
+        if not local_indices and args.get("none_empty", False):
+            local, provided_indices = None, None
+        else:
+            provided_indices = local_indices
+        if args.get("single", False):
+            local = local[0]
+        elif args.get("stacked", False) and local:
+            local = StackedLinearPhysics(local)
+
+        physics = distribute(
+            local,
+            ctx,
+            type_object="linear_physics",
+            from_shard=True,
+            num_operators=args["num_operators"],
+            global_indices=provided_indices,
+            gather_strategy=args.get("gather_strategy", "concatenated"),
+        )
+        assert physics.from_shard
+        assert physics.local_indexes == local_indices
+        assert len(physics.local_physics) == len(local_indices)
+
+        x = torch.randn(1, 1, 8, 8, device=ctx.device, requires_grad=True)
+        y_local = physics.A(x, gather=False)
+        assert len(y_local) == len(local_indices)
+        y_global = physics.A(x, gather=True)
+        reference = StackedLinearPhysics(all_physics)
+        y_reference = reference.A(x)
+        for actual, expected in zip(y_global, y_reference, strict=True):
+            assert torch.allclose(actual, expected, atol=1e-5)
+
+        adjoint = physics.A_adjoint(y_local if local_indices else None)
+        assert torch.allclose(adjoint, reference.A_adjoint(y_reference), atol=1e-5)
+
+        data_fidelity = distribute(L2(), ctx)
+        zero_local = [torch.zeros_like(value) for value in y_local]
+        value = data_fidelity.fn(x, zero_local if local_indices else None, physics)
+        gradient = data_fidelity.grad(x, zero_local if local_indices else None, physics)
+        zero_global = [torch.zeros_like(value) for value in y_reference]
+        reference_fidelity = StackedPhysicsDataFidelity(
+            [L2() for _ in range(args["num_operators"])]
+        )
+        expected_value = reference_fidelity.fn(x, zero_global, reference)
+        expected_gradient = reference_forward_vjp_grad(
+            x,
+            zero_global,
+            all_physics,
+            reference_fidelity.data_fidelity_list,
+        )
+        assert torch.allclose(value, expected_value, atol=1e-4, rtol=1e-4)
+        assert torch.allclose(gradient, expected_gradient, atol=1e-5, rtol=1e-5)
+
+        value.backward()
+        assert x.grad is not None
+        assert torch.allclose(x.grad, expected_gradient, atol=1e-5, rtol=1e-5)
+        return "success"
+
+
+@pytest.mark.parametrize(
+    "ownership,options",
+    [
+        ([[2, 0], [3, 1]], {"gather_strategy": "concatenated"}),
+        ([[2, 0], [3, 1]], {"gather_strategy": "broadcast"}),
+        ([[3, 0], [1, 2]], {"stacked": True}),
+        ([[1], [0]], {"single": True}),
+        ([[], [0, 1, 2]], {"none_empty": False}),
+        ([[], [0], []], {"none_empty": True}),
+    ],
+)
+def test_sharded_physics(ownership, options):
+    """Sharded physics must match the full stack, for any partition of the operators."""
+    if platform.system() == "Windows":
+        pytest.skip("Gloo multiprocess tests are not supported on Windows")
+    config = {"device_mode": "cpu", "world_size": len(ownership), "skip_reason": None}
+    args = {
+        "num_operators": sum(len(indices) for indices in ownership),
+        "ownership": ownership,
+        **options,
+    }
+    results = run_distributed_test(
+        _test_sharded_physics_worker, config, args, timeout_per_rank=60
+    )
+    assert results == ["success"] * len(ownership)
+
+
+@pytest.mark.parametrize(
+    "num_local,indices,num_operators,error",
+    [
+        (None, [], 0, "both be None"),
+        (0, None, 0, "both be None"),
+        (0, [], None, "num_operators is required"),
+        (0, [0], 1, "same length"),
+        (None, None, 1, "missing global indices"),
+        (1, [True], 1, "not an integer"),
+        (1, [-1], 1, "outside"),
+        (1, [1], 1, "outside"),
+        (2, [0, 0], 1, "duplicated locally"),
+    ],
+)
+def test_sharded_physics_invalid_inputs(num_local, indices, num_operators, error):
+    local = None if num_local is None else [LinearPhysics() for _ in range(num_local)]
+    with DistributedContext(device_mode="cpu") as ctx:
+        with pytest.raises(ValueError, match=error):
+            distribute(
+                local,
+                ctx,
+                type_object="linear_physics",
+                from_shard=True,
+                num_operators=num_operators,
+                global_indices=indices,
+            )
+
+
+def test_sharded_physics_factory_and_measurement_errors():
+    with DistributedContext(device_mode="cpu") as ctx:
+        with pytest.raises(ValueError, match="factories cannot"):
+            distribute(
+                lambda *_: None,
+                ctx,
+                type_object="linear_physics",
+                from_shard=True,
+                num_operators=1,
+                global_indices=[0],
+            )
+        physics_list = create_test_physics_list(ctx.device, 2)
+        physics = distribute(
+            physics_list,
+            ctx,
+            from_shard=True,
+            num_operators=2,
+            global_indices=[0, 1],
+        )
+        data_fidelity = distribute(L2(), ctx)
+        x = torch.randn(1, 1, 8, 8)
+        with pytest.raises(ValueError, match="Pass only this rank's measurement shard"):
+            data_fidelity.fn(x, [x, x, x], physics)
+        with pytest.raises(NotImplementedError, match="from_shard=True"):
+            data_fidelity.prox(x, [x, x], physics)
+
+
+def _test_sharded_invalid_ownership_worker(rank, world_size, args):
+    with DistributedContext(device_mode="cpu") as ctx:
+        if args["case"] == "missing":
+            indices, count = ([0] if rank == 0 else []), 2
+        elif args["case"] == "duplicate":
+            indices, count = [0], 1
+        else:
+            indices, count = ([0] if rank == 0 else [1]), rank + 1
+        local = [LinearPhysics() for _ in indices]
+        with pytest.raises(ValueError, match=args["error"]):
+            distribute(
+                local,
+                ctx,
+                type_object="linear_physics",
+                from_shard=True,
+                num_operators=count,
+                global_indices=indices,
+            )
+        return "success"
+
+
+@pytest.mark.parametrize(
+    "case,error",
+    [
+        ("missing", "missing global indices"),
+        ("duplicate", "multiple owners"),
+        ("counts", "disagree on num_operators"),
+    ],
+)
+def test_sharded_physics_invalid_cross_rank_ownership(case, error):
+    if platform.system() == "Windows":
+        pytest.skip("Gloo multiprocess tests are not supported on Windows")
+    config = {"device_mode": "cpu", "world_size": 2, "skip_reason": None}
+    results = run_distributed_test(
+        _test_sharded_invalid_ownership_worker,
+        config,
+        {"case": case, "error": error},
+    )
+    assert results == ["success", "success"]
+
+
+def _test_sharded_heterogeneous_measurements_worker(rank, world_size, args):
+    with DistributedContext(device_mode="cpu", seed=3, seed_offset=False) as ctx:
+        import torch.nn.functional as F
+
+        widths = [2, 5, 3]
+        ownership = [[2, 0], [1]]
+        indices = ownership[rank]
+        all_physics = [
+            LinearPhysics(
+                A=lambda x, width=width: x[..., :width],
+                A_adjoint=lambda y, width=width: F.pad(y, (0, 8 - width)),
+            )
+            for width in widths
+        ]
+        physics = distribute(
+            [all_physics[index] for index in indices],
+            ctx,
+            type_object="linear_physics",
+            from_shard=True,
+            num_operators=len(widths),
+            global_indices=indices,
+        )
+        x = torch.randn(1, 1, 4, 8, requires_grad=True)
+        local_y = physics.A(x, gather=False)
+        gathered_y = physics.A(x, gather=True)
+        assert [value.shape[-1] for value in gathered_y] == widths
+        expected_adjoint = sum(
+            operator.A_adjoint(value)
+            for operator, value in zip(all_physics, gathered_y, strict=True)
+        )
+        assert torch.allclose(physics.A_adjoint(local_y), expected_adjoint)
+
+        fidelity = distribute(L2(), ctx)
+        zero_local = [torch.zeros_like(value) for value in local_y]
+        gradient = fidelity.grad(x, zero_local, physics)
+        assert torch.allclose(gradient, expected_adjoint)
+        gradient.sum().backward()
+        assert x.grad is not None
+        return "success"
+
+
+def test_sharded_physics_heterogeneous_measurement_shapes():
+    if platform.system() == "Windows":
+        pytest.skip("Gloo multiprocess tests are not supported on Windows")
+    config = {"device_mode": "cpu", "world_size": 2, "skip_reason": None}
+    results = run_distributed_test(
+        _test_sharded_heterogeneous_measurements_worker,
+        config,
+        timeout_per_rank=60,
+    )
+    assert results == ["success", "success"]
+
+
+def _test_sync_metric_worker(rank, world_size, args):
+    x = torch.zeros(2, 1, 4, 4)
+    with DistributedContext(device_mode="cpu", inner_world_size=2) as ctx:
+        x_net = torch.full_like(x, 0.1 * (ctx.dp_rank + 1))
+        metric = ctx.sync_metric(PSNR())
+        with torch.no_grad():
+            local = PSNR()(x_net=x_net, x=x)
+            gathered = metric(x_net=x_net, x=x)
+        # Scores that may feed a backward pass stay local.
+        with torch.enable_grad():
+            in_graph = metric(x_net=x_net, x=x)
+        return {
+            "local": local.tolist(),
+            "gathered": gathered.tolist(),
+            "in_graph": in_graph.tolist(),
+        }
+
+
+def test_sync_metric():
+    """Scores are gathered across replicas, and counted once per inner group."""
+    config = {"device_mode": "cpu", "world_size": 4, "skip_reason": None}
+    results = run_distributed_test(
+        _test_sync_metric_worker, config, timeout_per_rank=20.0
+    )
+    expected = results[0]["local"] + results[2]["local"]
+    for result in results:
+        assert result["gathered"] == pytest.approx(expected)
+        assert result["in_graph"] == pytest.approx(result["local"])

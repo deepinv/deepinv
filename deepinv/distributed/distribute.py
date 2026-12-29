@@ -24,26 +24,24 @@ from deepinv.distributed.strategies import DistributedSignalStrategy
 
 
 def _distribute_physics(
-    physics: (
-        StackedPhysics
-        | list[Physics]
-        | Callable[[int, torch.device, dict | None], Physics]
-    ),
+    physics: StackedPhysics | Physics | Sequence[Physics] | Callable | None,
     ctx: DistributedContext,
     *,
     num_operators: int | None = None,
     type_object: str | None = "physics",
     dtype: torch.dtype | None = torch.float32,
     gather_strategy: str = "concatenated",
+    from_shard: bool = False,
+    global_indices: Sequence[int] | None = None,
     **kwargs,
 ) -> DistributedStackedPhysics | DistributedStackedLinearPhysics:
     r"""
     Distribute a Physics object across multiple devices.
 
-    :param StackedPhysics | list[Physics] | Callable physics: Physics object to distribute.
-        Can be a StackedPhysics, list of Physics objects, or a factory function.
+    :param StackedPhysics | Physics | Sequence[Physics] | Callable | None physics: Physics object to distribute.
+        Can be a StackedPhysics, list of Physics objects, or a factory function. If `from_shard=True`, can also be a single Physics, or `None` if this rank has no operator.
     :param DistributedContext ctx: distributed context manager.
-    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Default is `None`.
+    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Required if `from_shard=True`. Default is `None`.
     :param str | None type_object: type of physics object to distribute. Options are `'physics'` or `'linear_physics'`. Default is `'physics'`.
     :param torch.dtype | None dtype: data type for distributed object. Default is `torch.float32`.
     :param str gather_strategy: strategy for gathering distributed results. Options are:
@@ -51,10 +49,62 @@ def _distribute_physics(
         - `'concatenated'`: Single concatenated tensor (best for medium/large tensors, minimal communication)
         - `'broadcast'`: Per-operator broadcasts (best for heterogeneous sizes or streaming)
         Default is `'concatenated'`.
+    :param bool from_shard: if `True`, `physics` only contains the operators of this rank. Must be called by all ranks of the inner group. Default is `False`.
+    :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
     :param kwargs: additional keyword arguments for DistributedStackedPhysics.
 
     :return: Distributed version of the input Physics object.
     """
+    wrapper = (
+        DistributedStackedLinearPhysics
+        if type_object == "linear_physics"
+        else DistributedStackedPhysics
+    )
+
+    if from_shard:
+        if callable(physics) and not isinstance(physics, Physics):
+            raise ValueError(
+                "Callable physics factories cannot be used with from_shard=True; "
+                "pass the prebuilt local physics shard instead."
+            )
+        if num_operators is None:
+            raise ValueError("num_operators is required when from_shard=True.")
+        if (physics is None) != (global_indices is None):
+            raise ValueError(
+                "physics and global_indices must either both be None for an empty "
+                "shard or both be provided when from_shard=True."
+            )
+        if physics is None:
+            local_physics = []
+            local_indexes = []
+        else:
+            if isinstance(physics, StackedPhysics):
+                local_physics = list(physics.physics_list)
+            elif isinstance(physics, Physics):
+                local_physics = [physics]
+            elif isinstance(physics, (list, tuple)):
+                local_physics = list(physics)
+            else:
+                raise TypeError(
+                    "from_shard=True expects a Physics, StackedPhysics, list/tuple "
+                    f"of Physics, or None; got {type(physics).__name__}."
+                )
+            local_indexes = list(global_indices)
+
+        return wrapper(
+            ctx,
+            num_operators=num_operators,
+            local_physics=local_physics,
+            local_indexes=local_indexes,
+            from_shard=True,
+            dtype=dtype,
+            gather_strategy=gather_strategy,
+            **kwargs,
+        )
+
+    if global_indices is not None:
+        raise ValueError("global_indices is only valid when from_shard=True.")
+
     # Physics factory
     if isinstance(physics, (StackedPhysics, StackedLinearPhysics)):
         # Extract physics_list from StackedPhysics
@@ -81,24 +131,14 @@ def _distribute_physics(
         ):
             return physics_list_extracted[idx].to(device)
 
-    if type_object == "linear_physics":
-        return DistributedStackedLinearPhysics(
-            ctx,
-            num_operators=num_operators,
-            factory=physics_factory,
-            dtype=dtype,
-            gather_strategy=gather_strategy,
-            **kwargs,
-        )
-    else:
-        return DistributedStackedPhysics(
-            ctx,
-            num_operators=num_operators,
-            factory=physics_factory,
-            dtype=dtype,
-            gather_strategy=gather_strategy,
-            **kwargs,
-        )
+    return wrapper(
+        ctx,
+        num_operators=num_operators,
+        factory=physics_factory,
+        dtype=dtype,
+        gather_strategy=gather_strategy,
+        **kwargs,
+    )
 
 
 def _distribute_processor(
@@ -226,7 +266,7 @@ def _distribute_replicated_parameters(
     params: torch.nn.Parameter | Sequence[torch.nn.Parameter],
     ctx: DistributedContext,
     *,
-    average: bool = True,
+    average: bool | None = None,
 ):
     r"""
     Attach distributed gradient synchronization to replicated parameters.
@@ -259,7 +299,7 @@ def _distribute_base_optim(
     model: BaseOptim,
     ctx: DistributedContext,
     *,
-    average: bool = True,
+    average: bool | None = None,
     tiling_strategy: DistributedSignalStrategy | None = None,
     patch_size: int = 256,
     overlap: int = 64,
@@ -299,7 +339,7 @@ def _distribute_base_optim(
     :param BaseOptim model: unfolded model (``model.unfold`` must be ``True``),
         modified **in-place**.
     :param DistributedContext ctx: distributed context.
-    :param bool average: average gradients across ranks. Default ``True``.
+    :param bool | None average: average (`True`) or sum (`False`) gradients across ranks. If `None` (default), uses `ctx.gradient_reduction`.
     :param DistributedSignalStrategy | None tiling_strategy: tiling strategy
         forwarded to every :class:`DistributedProcessing` created. Default ``None``
         (falls back to the default tiling strategy).
@@ -384,7 +424,10 @@ def _distribute_base_optim(
 def distribute(
     object: (
         StackedPhysics
+        | Physics
         | list[Physics]
+        | tuple[Physics, ...]
+        | None
         | Callable[[int, torch.device, dict | None], Physics]
         | Denoiser
         | Callable[[int, torch.device, dict | None], Denoiser]
@@ -402,6 +445,8 @@ def distribute(
     type_object: str | None = "auto",
     dtype: torch.dtype | None = torch.float32,
     gather_strategy: str = "concatenated",
+    from_shard: bool = False,
+    global_indices: Sequence[int] | None = None,
     tiling_strategy: DistributedSignalStrategy | None = None,
     tiling_dims: int | tuple[int, ...] | None = None,
     patch_size: int = 256,
@@ -431,10 +476,10 @@ def distribute(
         - Data fidelity terms: a list of :class:`deepinv.optim.DataFidelity` or :class:`deepinv.optim.StackedPhysicsDataFidelity`.
         - Priors/Denoisers: :class:`deepinv.models.Denoiser` or :class:`deepinv.optim.Prior` objects.
 
-    :param StackedPhysics | list[Physics] | Callable | Denoiser | DataFidelity | StackedPhysicsDataFidelity | list[DataFidelity] | torch.nn.Module | torch.nn.parameter.Parameter | Sequence[torch.nn.parameter.Parameter] object:
-        DeepInverse object to distribute.
+    :param StackedPhysics | Physics | list[Physics] | tuple[Physics, ...] | None | Callable | Denoiser | DataFidelity | StackedPhysicsDataFidelity | list[DataFidelity] | torch.nn.Module | torch.nn.parameter.Parameter | Sequence[torch.nn.parameter.Parameter] object:
+        DeepInverse object to distribute. A single Physics or `None` (no operator on this rank) requires `from_shard=True`.
     :param DistributedContext ctx: distributed context manager.
-    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Default is `None`.
+    :param int | None num_operators: number of physics operators when using a factory for physics, otherwise inferred. Required if `from_shard=True`. Default is `None`.
     :param str | None type_object: type of object to distribute. Options are `'physics'`, `'linear_physics'`,
         `'data_fidelity'`, `'denoiser'`, `'module'`, `'parameters'`, or `'auto'` for automatic detection.
         Default is `'auto'`.
@@ -443,6 +488,8 @@ def distribute(
         Generic ``torch.nn.Module`` instances are intentionally not supported by this
         API, to avoid ambiguous partial auto-distribution.
     :param torch.dtype | None dtype: data type for distributed object. Default is `torch.float32`.
+    :param bool from_shard: if `True`, the physics only contains the operators of this rank. Must be called by all ranks of the inner group. Default is `False`.
+    :param Sequence[int] | None global_indices: global index of each local operator, if `from_shard=True`.
     :param str gather_strategy: strategy for gathering distributed results.
 
         Options are:
@@ -530,6 +577,23 @@ def distribute(
         ...     distribute(model, ctx, patch_size=64, overlap=8)
     """
     # Check object type and distribute accordingly
+    if from_shard and type_object == "auto":
+        if object is None or (isinstance(object, (list, tuple)) and not object):
+            raise ValueError(
+                "Empty shards require type_object='physics' or "
+                "type_object='linear_physics'."
+            )
+        candidate = (
+            object.physics_list[0]
+            if isinstance(object, StackedPhysics)
+            else (object[0] if isinstance(object, (list, tuple)) else object)
+        )
+        if not isinstance(candidate, Physics):
+            raise ValueError(f"Cannot auto-detect physics type for {type(candidate)}")
+        type_object = (
+            "linear_physics" if isinstance(candidate, LinearPhysics) else "physics"
+        )
+
     if type_object == "auto":
         if isinstance(object, (StackedPhysics, StackedLinearPhysics)) or (
             isinstance(object, list)
@@ -583,7 +647,13 @@ def distribute(
             num_operators=num_operators,
             type_object=type_object,
             gather_strategy=gather_strategy,
+            from_shard=from_shard,
+            global_indices=global_indices,
             **kwargs,
+        )
+    elif from_shard or global_indices is not None:
+        raise ValueError(
+            "from_shard and global_indices are only supported for physics objects."
         )
     elif type_object == "denoiser":
         return _distribute_processor(
@@ -621,7 +691,7 @@ def distribute(
                 "unfolded (trainable) models can be distributed via this path. "
                 "Distribute physics and denoisers separately instead."
             )
-        average = kwargs.pop("average", True)
+        average = kwargs.pop("average", None)
         if kwargs:
             raise TypeError(
                 "Unsupported keyword arguments for type_object='module': "
