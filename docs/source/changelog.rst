@@ -53,6 +53,7 @@ Fixed
 - Fix :func:`deepinv.optim.linear.least_squares` silently ignoring the regularization ``gamma`` and prior ``z`` for square operators (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix ``tol`` getting set to 0 when ``b=0`` in :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix zero-initialisation in :func:`deepinv.optim.linear.lsqr` when ``x0`` is a scalar (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Fix docstrings of :class:`deepinv.optim.PDCP` (calling with ``K=physics.A`` requires an identity physics; the step condition is not checked) and :meth:`deepinv.physics.LinearPhysics.compute_sqnorm`; the ``rng`` argument of :meth:`deepinv.physics.LinearPhysics.compute_sqnorm` is now passed to :func:`deepinv.physics.functional.power_method` (:gh:`1449` by `Mohammad Sadegh Salehi`_)
 
 
 v0.4.3
@@ -824,3 +825,4 @@ Changed
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
 .. _Alex Chudasama: https://github.com/AlexStillAlex
+.. _Mohammad Sadegh Salehi: https://github.com/MohammadSadeghSalehi
