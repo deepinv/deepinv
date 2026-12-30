@@ -11,7 +11,14 @@ from .conjugate_gradient import conjugate_gradient
 from .lsqr import lsqr
 from .minres import minres
 from .lsmr import lsmr
-from .utils import _as_dim_list, _resolve_stagtol, _batched_dot
+from .utils import (
+    _as_dim_list,
+    _resolve_stagtol,
+    _batched_dot,
+    _reduce_dims,
+    _sample_shape,
+    _scalar,
+)
 
 # Solver registries: rectangular solvers take (A, AT, ...) and return (x, cond);
 # square solvers take (A=H, b, ...) and return x. See least_squares for dispatch.
@@ -221,6 +228,104 @@ def least_squares(
     return x
 
 
+def _refine_y_gradient(
+    physics,
+    g: torch.Tensor,
+    w: torch.Tensor,
+    residual: torch.Tensor,
+    gamma: torch.Tensor | None,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+    parallel_dim: None | int | list[int] = 0,
+    verbose: bool = False,
+    **kwargs,
+) -> torch.Tensor:
+    r"""
+    Refine an estimate of the gradient of :class:`LeastSquaresSolver` with respect to ``y``.
+
+    With :math:`G=\text{diag}(\gamma)`, this gradient is :math:`A(A^{\top}A + G^{-1})^{-1}g`. If :math:`w = Av` is an estimate of it and
+    :math:`\rho = g - (A^{\top}A + G^{-1})v` is the residual of :math:`v`, the error of :math:`w` is :math:`A(A^{\top}A + G^{-1})^{-1}\rho`,
+    which is also the solution of
+
+    .. math::
+
+        \min_e \; (A^{\top}e - \rho)^{\top}G(A^{\top}e - \rho) + \|e\|^2.
+
+    It is computed with conjugate gradient on the normal equations of this problem, and added to :math:`w`.
+    No iteration is needed for the samples whose residual is already smaller than ``tol`` times the norm of ``g``.
+
+    :param deepinv.physics.LinearPhysics physics: physics operator.
+    :param torch.Tensor g: incoming gradient, shaped like ``x``.
+    :param torch.Tensor w: estimate :math:`w`, shaped like ``y``. It is replaced by zero if the norm of its residual exceeds 10 % of the one of ``g``.
+    :param torch.Tensor residual: residual :math:`\rho`, shaped like ``x``.
+    :param None, torch.Tensor gamma: regularization parameter, broadcastable to ``g``. If None, there is no regularization.
+    :param int max_iter: maximum number of iterations.
+    :param float tol: tolerance on the residual, relative to the norm of ``g``.
+    :param None, int, list[int] parallel_dim: dimensions to be considered as batch dimensions.
+    :param bool verbose: Output progress information in the console.
+    :param kwargs: other arguments of the forward solver, which are ignored.
+    :return: (:class:`torch.Tensor`) the refined gradient, shaped like ``y``.
+    """
+    parallel_dim = _as_dim_list(parallel_dim)
+    norm = lambda v: _batched_dot(v, v, parallel_dim).real.sqrt()
+    x_shape, y_shape = _sample_shape(g, parallel_dim), _sample_shape(w, parallel_dim)
+
+    # Start from zero if w is too inaccurate: the iterations cannot correct its rounding errors outside the range of A
+    g_norm, rho_norm = norm(g), norm(residual)
+    keep = rho_norm <= 0.1 * g_norm
+    w = torch.where(keep.view(y_shape), w, 0)
+    residual = torch.where(keep.view(x_shape), residual, g)
+    rho_norm = torch.where(keep, rho_norm, g_norm)
+    rho_norm = torch.where(rho_norm > 0, rho_norm, 1)
+    if torch.all(rho_norm <= tol * g_norm):  # no iteration is needed
+        return w
+
+    # Normalize the residual and gamma, so that small gradients and large gamma do not underflow or overflow below
+    if gamma is None:
+        weight, damp = 1.0, torch.zeros_like(g_norm)
+    else:
+        gamma_max = gamma.to(g_norm).expand_as(g)
+        dims = _reduce_dims(g, parallel_dim)
+        if dims:  # amax with empty dims reduces over all dimensions
+            gamma_max = gamma_max.amax(dims)
+        weight, damp = gamma / gamma_max.view(x_shape), 1 / gamma_max
+
+    s = _scalar(residual, 1 / rho_norm, shape=x_shape)  # residual - A^T e
+    r = physics.A(weight * s)  # residual of the normal equations
+    e = p = torch.zeros_like(r)
+    r_norm, r_norm_old = norm(r), torch.inf
+    tol = tol * g_norm / rho_norm * r_norm
+    # The rounding error of r is about precision * |A| |s|, where |A| is estimated by the largest |A^T p| / |p|
+    precision = _resolve_stagtol(None, r)
+    A_norm = torch.zeros_like(r_norm)
+
+    for i in range(int(max_iter)):
+        converged = r_norm <= torch.maximum(tol, precision * A_norm * norm(weight * s))
+        if torch.all(converged):
+            if verbose:
+                print("Gradient with respect to y converged at iteration", i)
+            break
+        # p is divided by |r|, so that its squared norm does not underflow or overflow.
+        # Converged samples are no longer updated, as this would amplify rounding errors.
+        scale = torch.where(converged, 0, 1 / r_norm)
+        beta = torch.where(converged, 0, r_norm / r_norm_old)
+        p = _scalar(r, scale, shape=y_shape) + _scalar(p, beta, shape=y_shape)
+        q = physics.A_adjoint(p)
+        p_norm = norm(p)
+        curvature = _batched_dot(q, weight * q, parallel_dim).real + damp * p_norm**2
+        alpha = torch.where(converged, 0, r_norm / curvature)
+        e = e + _scalar(p, alpha, shape=y_shape)
+        s = s - _scalar(q, alpha, shape=x_shape)
+        r = physics.A(weight * s) - _scalar(e, damp, shape=y_shape)
+        r_norm, r_norm_old = norm(r), r_norm
+        A_norm = torch.fmax(A_norm, norm(q) / p_norm)  # ignores nan if p = 0
+    else:
+        if verbose:
+            print("Gradient with respect to y did not converge")
+
+    return w + _scalar(e, rho_norm, shape=y_shape)
+
+
 class LeastSquaresSolver(torch.autograd.Function):
     r"""
     Custom autograd function for the least squares solver to enable O(1) memory backward propagation using implicit differentiation.
@@ -270,10 +375,10 @@ class LeastSquaresSolver(torch.autograd.Function):
             )
 
         # Save tensors only
-        gamma_orig_shape = gamma.shape
+        gamma_orig_shape = None if gamma is None else gamma.shape
         # For broadcasting with other tensors. Note we already have checked gamma shapes
         # in forward, so the following is just for gamma batched but not shaped.
-        if gamma.ndim == 1:
+        if gamma is not None and gamma.ndim == 1:
             if isinstance(solution, TensorList):
                 ndim = solution[0].ndim
             else:
@@ -295,6 +400,29 @@ class LeastSquaresSolver(torch.autograd.Function):
         h, y, z, gamma = ctx.saved_tensors
         physics = ctx.physics
         solver = ctx.kwargs.get("solver", "CG")
+
+        # Build grads aligned with inputs: (physics, y, z, gamma, solver, max_iter, tol, ..., **kwargs)
+        needs = ctx.needs_input_grad
+        grads = [None] * len(needs)
+        params = [
+            p for p in getattr(physics, "buffers", lambda: [])() if p.requires_grad
+        ]
+
+        if gamma is None:
+            if needs[2] or params:
+                raise NotImplementedError(
+                    "Without regularization (gamma=None), only the gradient with respect to y is supported."
+                )
+            # A^T A may be singular, so there is no mv: start from zero
+            grads[1] = _refine_y_gradient(
+                physics,
+                grad_output,
+                torch.zeros_like(y),
+                grad_output,
+                None,
+                **ctx.kwargs,
+            )
+            return tuple(grads)
 
         # Solve (A^T A + I/gamma) mv = grad_output
         with torch.no_grad():
@@ -324,38 +452,29 @@ class LeastSquaresSolver(torch.autograd.Function):
                     **ctx.kwargs,
                 )
 
-        # Build grads aligned with inputs: (physics, y, z, gamma, solver, max_iter, tol, ..., **kwargs)
-        needs = ctx.needs_input_grad
-        grads = [None] * len(needs)
-
-        # dL/dy = A mv
+        # dL/dy = A mv, refined since it is inaccurate for a large gamma
         if needs[1]:
-            grads[1] = physics.A(mv)
+            w = physics.A(mv)
+            # A^T A mv, as computed by the forward solver
+            if solver in SQUARE_SOLVERS:
+                normal = physics.A_adjoint_A(mv)
+            else:
+                normal = physics.A_adjoint(w)
+            residual = grad_output - normal - mv / gamma
+            grads[1] = _refine_y_gradient(
+                physics, grad_output, w, residual, gamma, **ctx.kwargs
+            )
 
         # dL/dz = (1/gamma) mv
         if needs[2]:
             grads[2] = mv / gamma
 
-        # dL/dgamma = <mv, h - z> / gamma^2
+        # dL/dgamma = <mv, h - z> / gamma^2, summed over the entries that share the same gamma
         if needs[4]:
-            grad_gamma = (_batched_dot(mv, h, [0]) - _batched_dot(mv, z, [0])).real
-            grad_gamma = grad_gamma.view(-1, *[1] * (mv.ndim - 1)) / (
-                gamma**2
-            )  # (B, 1, ..., 1)
-
-            # If gamma was batched in the forward, we return a batched grad
-            if len(ctx.gamma_orig_shape) > 0:
-                grad_gamma = grad_gamma.view(ctx.gamma_orig_shape)
-            # gamma was a scalar in the forward, we accumulate all grads to return a scalar, similar to
-            # torch autograd behavior for broadcasted inputs
-            else:
-                grad_gamma = torch.sum(grad_gamma).view(())
-            grads[4] = grad_gamma
+            grad_gamma = (mv.conj() * (h - z)).real / gamma**2
+            grads[4] = grad_gamma.sum_to_size(gamma.shape).view(ctx.gamma_orig_shape)
 
         # Optional: implicit grads w.r.t physics parameters (side-effect accumulation)
-        params = [
-            p for p in getattr(physics, "buffers", lambda: [])() if p.requires_grad
-        ]
         if params:
             # pseudo-loss = - <mv, A^T (A h - y)>
             h_det = h.detach()
@@ -421,6 +540,10 @@ def least_squares_implicit_backward(
 
     .. note::
 
+        Computing :math:`A_\theta M v` from :math:`M v` is inaccurate for a large :math:`\gamma`. If the residual of :math:`M v` is larger than `tol`, the gradient with respect to :math:`y` is therefore refined by solving a second linear system with conjugate gradient. The `max_iter`, `tol`, `parallel_dim` and `verbose` parameters apply to this system, but the chosen `solver` and its other options do not. The rounding errors of :math:`A_\theta M v` outside the range of :math:`A_\theta` are not always corrected: if :math:`A_\theta` is rank deficient, the relative error can exceed `tol`, and reach about 10 % in single precision for :math:`\gamma \|A_\theta\|^2` around :math:`10^7`.
+
+    .. note::
+
         This function only supports first-order gradients. Higher-order gradients are not supported. If you need higher-order gradients, please use :func:`deepinv.optim.linear.least_squares` instead but be aware that it requires storing all intermediate iterates, which can be memory-intensive.
 
     .. note::
@@ -447,7 +570,7 @@ def least_squares_implicit_backward(
     :param torch.Tensor y: input tensor of shape (B, ...)
     :param torch.Tensor, float, int, None  z: input tensor of shape (B, ...). Default is `None`, which corresponds to a zero tensor.
     :param None, torch.Tensor init: Optional initial guess, only used for the forward pass. Default is `None`, which corresponds to a zero initialization.
-    :param None, float, torch.Tensor gamma: regularization parameter :math:`\gamma > 0`. Default is `None`. Can be batched (shape (B, ...)) or a scalar.
+    :param None, float, torch.Tensor gamma: regularization parameter :math:`\gamma > 0`. Default is `None`, which corresponds to no regularization and only supports gradients with respect to :math:`y`. Can be batched (shape (B, ...)) or a scalar.
     :param kwargs: additional arguments to be passed to the least squares solver.
 
     :return: (:class:`torch.Tensor`) :math:`x` of shape (B, ...), the solution of the least squares problem.
@@ -458,8 +581,6 @@ def least_squares_implicit_backward(
         z = zeros_like(physics.A_adjoint(y))
     elif isinstance(z, float) or isinstance(z, int):
         z = torch.full_like(physics.A_adjoint(y), fill_value=float(z))
-    if init is None:
-        init = zeros_like(z)
 
     # NOTE: TensorList not supported by autograd function, we fall back to standard least_squares in this case for now
     if isinstance(y, TensorList):
@@ -497,13 +618,11 @@ def least_squares_implicit_backward(
         trigger = torch.ones(1, device=y.device, dtype=y.dtype)
     extra_kwargs = kwargs if kwargs else None
     dtype = y.dtype if not torch.is_complex(y) else y.real.dtype
-    if gamma is None:
-        gamma = torch.zeros((), device=y.device, dtype=dtype)
     if isinstance(gamma, torch.Tensor) and gamma.ndim > 0:
         if gamma.size(0) != y.size(0):
             raise ValueError(
                 "If gamma is batched, its batch size must match the one of y."
             )
-    if not isinstance(gamma, torch.Tensor):
+    if gamma is not None and not isinstance(gamma, torch.Tensor):
         gamma = torch.as_tensor(gamma, device=y.device, dtype=dtype)
     return LeastSquaresSolver.apply(physics, y, z, init, gamma, trigger, extra_kwargs)

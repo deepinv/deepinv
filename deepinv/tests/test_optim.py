@@ -1686,6 +1686,249 @@ def test_least_squares_implicit_backward_nonleaf_buffer_grad(device):
     )
 
 
+def _dense_matrix(m, n, rank, dtype, device, rng, decades=0.3):
+    """Matrix of the given rank, with nonzero singular values from 1 to ``10**-decades``."""
+    U = torch.randn((m, rank), dtype=dtype, device=device, generator=rng)
+    V = torch.randn((n, rank), dtype=dtype, device=device, generator=rng)
+    S = torch.logspace(0, -decades, rank, device=device)
+    return (torch.linalg.qr(U)[0] * S) @ torch.linalg.qr(V)[0].mH
+
+
+def _y_gradient_error(M, g, gamma, **kwargs):
+    """Relative error, for each sample, of the implicit gradient with respect to y for the operator of matrix ``M``."""
+    physics = dinv.physics.LinearPhysics(
+        A=lambda x: x @ M.T, A_adjoint=lambda y: y @ M.conj()
+    )
+    y = torch.zeros((len(g), len(M)), dtype=M.dtype, device=M.device)
+    with torch.enable_grad():
+        y.requires_grad_(True)
+        x = least_squares_implicit_backward(physics, y, gamma=gamma, **kwargs)
+        x.backward(g)
+
+    # Compute M (M^H M + I / gamma)^-1 g manually, ignoring the singular values that are only rounding errors
+    U, S, Vh = torch.linalg.svd(M, full_matrices=False)
+    damp = 0.0 if gamma is None else 1 / gamma
+    S = torch.where(S > 1e-5 * S[0], S / (S**2 + damp), 0)
+    ref = (g @ Vh.T * S) @ U.T
+    # Double precision, as the norms of small gradients would underflow
+    norm = torch.linalg.vector_norm(ref.to(torch.complex128), dim=1)
+    error = torch.linalg.vector_norm((y.grad - ref).to(torch.complex128), dim=1)
+    return error / torch.where(norm > 0, norm, 1)
+
+
+@pytest.mark.parametrize(
+    "solver, m, n, dtype",
+    [(solver, 12, 32, torch.float32) for solver in solvers]
+    + [
+        ("CG", 32, 12, torch.float32),
+        ("CG", 24, 32, torch.float32),  # rank deficient
+        ("CG", 12, 32, torch.complex64),
+    ],
+)
+@pytest.mark.parametrize(
+    "gamma, scale", [(1e8, 1.0), (1e30, 1.0), (None, 1.0), (1.0, 1e4), (1e14, 1e-3)]
+)
+def test_least_squares_implicit_backward_y_gradient(
+    device, solver, m, n, dtype, gamma, scale, rng
+):
+    # Check the gradient w.r.t y when the regularization is weak compared to A, as in A_dagger
+    M = scale * _dense_matrix(m, n, 12, dtype, device, rng, decades=1)
+    g = torch.randn((2, n), dtype=dtype, device=device, generator=rng)
+
+    error = _y_gradient_error(M, g, gamma, solver=solver)
+
+    assert torch.all(error < 1e-4)
+
+
+@pytest.mark.parametrize("size", [1e-18, 1e-20])
+def test_least_squares_implicit_backward_small_gradient(device, size, rng):
+    # the accuracy must not depend on the scale of the incoming gradient
+    M = _dense_matrix(12, 32, 12, torch.float32, device, rng, decades=1)
+    g = size * torch.randn((2, 32), device=device, generator=rng)
+
+    error = _y_gradient_error(M, g, 1e8)
+
+    assert torch.all(error < 1e-4)
+
+
+def test_least_squares_implicit_backward_independent_samples(device, rng):
+    # heterogeneous batch: samples that converge early must not change the gradients of the others
+    M = 1e3 * _dense_matrix(40, 100, 30, torch.float32, device, rng, decades=2)
+    g = torch.randn((3, 100), device=device, generator=rng)
+    g[0] = 1e-8 * M[0]
+    g[1] = 0.0
+
+    error = _y_gradient_error(M, g, 1e4, max_iter=1000)
+
+    assert torch.all(error < 1e-2)
+
+
+@pytest.mark.parametrize("gamma", [1e8, None])
+def test_least_squares_implicit_backward_null_space(device, gamma, rng):
+    # A g is only rounding errors for the first sample: they must not be amplified while the second sample iterates
+    M = _dense_matrix(60, 100, 40, torch.float32, device, rng, decades=1)
+    physics = dinv.physics.LinearPhysics(A=lambda x: x @ M.T, A_adjoint=lambda y: y @ M)
+    g = torch.randn((2, 100), device=device, generator=rng)
+    g[0] -= g[0] @ torch.linalg.pinv(M) @ M
+    y = torch.zeros((2, 60), device=device)
+    with torch.enable_grad():
+        y.requires_grad_(True)
+        x = least_squares_implicit_backward(physics, y, gamma=gamma, max_iter=1000)
+        x.backward(g)
+
+    assert torch.linalg.vector_norm(y.grad[0]) < 1e-4 * torch.linalg.vector_norm(g[0])
+
+
+def test_least_squares_implicit_backward_y_gradient_cost(device, rng):
+    # The gradient w.r.t y reuses the linear system solved for the other gradients if it is accurate enough
+    M = _dense_matrix(12, 32, 12, torch.float64, device, rng, decades=1)
+    calls = []
+
+    def A(x):
+        calls.append("A")
+        return x @ M.T
+
+    def A_adjoint(y):
+        calls.append("A_adjoint")
+        return y @ M
+
+    physics = dinv.physics.LinearPhysics(A=A, A_adjoint=A_adjoint)
+    y, z, g = (
+        torch.randn((2, k), dtype=M.dtype, device=device, generator=rng)
+        for k in (12, 32, 32)
+    )
+    num_calls = []
+    for y_requires_grad in [False, True]:
+        with torch.enable_grad():
+            y.requires_grad_(y_requires_grad)
+            z.requires_grad_(True)
+            x = least_squares_implicit_backward(physics, y, z, gamma=1.0)
+            calls.clear()
+            x.backward(g)
+        num_calls.append(len(calls))
+
+    assert num_calls[1] == num_calls[0] + 3
+
+
+@pytest.mark.parametrize(
+    "solver, parallel_dim", [("CG", 0), ("minres", 0), ("BiCGStab", [0, 1])]
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_least_squares_implicit_backward_y_gradient_wide_gamma(
+    device, solver, parallel_dim, dtype
+):
+    # Spatially varying gamma over four decades: the system in y is much worse conditioned than the one in x
+    physics = dinv.physics.LinearPhysics(A=lambda x: x, A_adjoint=lambda y: y)
+    gamma = torch.logspace(0, 4, 512, dtype=dtype, device=device)[None]
+    y = torch.zeros_like(gamma)
+    with torch.enable_grad():
+        y.requires_grad_(True)
+        x = least_squares_implicit_backward(
+            physics, y, gamma=gamma, solver=solver, parallel_dim=parallel_dim
+        )
+        x.sum().backward()
+
+    torch.testing.assert_close(y.grad, gamma / (1 + gamma), rtol=1e-5, atol=0.0)
+
+
+@pytest.mark.parametrize("gamma", [None, 1.0, 1e8])
+@pytest.mark.parametrize("scale", [1e-12, 1e-6, 1e10])
+def test_least_squares_implicit_backward_y_gradient_scaled_identity(
+    device, gamma, scale
+):
+    # The accuracy must not depend on the scale of a perfectly conditioned operator
+    physics = dinv.physics.LinearPhysics(
+        A=lambda x: scale * x, A_adjoint=lambda y: scale * y
+    )
+    y = torch.zeros((1, 512), device=device)
+    with torch.enable_grad():
+        y.requires_grad_(True)
+        x = least_squares_implicit_backward(physics, y, gamma=gamma)
+        x.sum().backward()
+
+    damp = 0.0 if gamma is None else 1 / gamma
+    ref = torch.full_like(y, scale / (scale**2 + damp))
+    torch.testing.assert_close(y.grad, ref, rtol=1e-5, atol=0.0)
+
+
+@pytest.mark.parametrize("solver", ["CG", "lsqr"])
+@pytest.mark.parametrize("name", ["blur", "blur_fft", "inpainting", "downsampling"])
+def test_least_squares_implicit_backward_multiscale(device, name, solver, rng):
+    # The backward must be the adjoint of the forward, even if A_adjoint_A only approximates the product of A_adjoint and A
+    img_size = (1, 32, 32)
+    filt = dinv.physics.blur.gaussian_blur(sigma=1.0, device=device)
+    if name == "blur":
+        physics = dinv.physics.Blur(filter=filt, padding="circular", device=device)
+    elif name == "blur_fft":
+        physics = dinv.physics.BlurFFT(img_size=img_size, filter=filt, device=device)
+    elif name == "inpainting":
+        physics = dinv.physics.Inpainting(
+            img_size=img_size, mask=0.5, device=device, rng=rng
+        )
+    else:
+        physics = dinv.physics.Downsampling(
+            img_size=img_size, filter="gaussian", device=device
+        )
+    physics = dinv.physics.to_multiscale(physics, img_size, device=device)
+    physics.set_scale(1)
+
+    g = torch.randn((1, 1, 16, 16), device=device, generator=rng)
+    y = physics.A(g)
+    with torch.enable_grad():
+        y.requires_grad_(True)
+        x = least_squares_implicit_backward(physics, y, gamma=100.0, solver=solver)
+        x.backward(g)
+
+    torch.testing.assert_close(
+        torch.sum(y.grad * y), torch.sum(g * x), rtol=1e-4, atol=0.0
+    )
+
+
+@pytest.mark.parametrize("solver", ["CG", "minres", "BiCGStab"])
+def test_least_squares_implicit_backward_spatially_varying_gamma(device, solver, rng):
+    # Check gradients w.r.t y, z, gamma against automatic differentiation of a direct solve
+    M = _dense_matrix(16, 24, 16, torch.float32, device, rng)
+    physics = dinv.physics.LinearPhysics(A=lambda x: x @ M.T, A_adjoint=lambda y: y @ M)
+    y, z, g = (torch.randn((3, k), device=device, generator=rng) for k in (16, 24, 24))
+    gamma = 1.0 + 10.0 * torch.rand((3, 24), device=device, generator=rng)
+
+    inputs = [v.requires_grad_(True) for v in (y, z, gamma)]
+    with torch.enable_grad():
+        x = least_squares_implicit_backward(physics, y, z, gamma=gamma, solver=solver)
+        x_ref = torch.linalg.solve(
+            M.T @ M + torch.diag_embed(1 / gamma), y @ M + z / gamma
+        )
+        grads = torch.autograd.grad(x, inputs, g)
+        grads_ref = torch.autograd.grad(x_ref, inputs, g)
+
+    for grad, grad_ref in zip(grads, grads_ref, strict=True):
+        torch.testing.assert_close(grad, grad_ref, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("solver", ["CG", "minres", "BiCGStab"])
+def test_least_squares_implicit_backward_without_gamma(device, solver, rng):
+    # Undercomplete A (rows < cols): the square solvers iterate on a vector shaped like y
+    M = _dense_matrix(16, 24, 16, torch.float32, device, rng)
+    physics = dinv.physics.LinearPhysics(A=lambda x: x @ M.T, A_adjoint=lambda y: y @ M)
+    y = torch.randn((2, 16), device=device, generator=rng)
+    x = least_squares_implicit_backward(physics, y, solver=solver)
+    torch.testing.assert_close(x, y @ torch.linalg.pinv(M).T, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("name", ["z", "physics"])
+def test_least_squares_implicit_backward_without_gamma_unsupported(device, name, rng):
+    # Without regularization, only the gradient w.r.t y is supported
+    M = _dense_matrix(16, 24, 16, torch.float32, device, rng)
+    physics = dinv.physics.LinearPhysics(A=lambda x: x @ M.T, A_adjoint=lambda y: y @ M)
+    physics.register_buffer("M", M.requires_grad_(name == "physics"))
+    y, z = (torch.randn((2, k), device=device, generator=rng) for k in (16, 24))
+    with torch.enable_grad():
+        z.requires_grad_(name == "z")
+        x = least_squares_implicit_backward(physics, y, z)
+        with pytest.raises(NotImplementedError, match="gamma=None"):
+            x.sum().backward()
+
+
 def test_sirt(device):
     # Tests that the SIRT algorithm converges to the least-squares solution for a linear inverse problem.
 
