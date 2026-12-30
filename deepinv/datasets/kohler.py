@@ -89,11 +89,11 @@ class Kohler(ImageDataset):
 
     # The Köhler dataset is split into multiple archives available online.
     _archive_urls = (
-        "http://people.kyb.tuebingen.mpg.de/rolfk/BenchmarkECCV2012/GroundTruth_pngs_Image1.zip",
-        "http://people.kyb.tuebingen.mpg.de/rolfk/BenchmarkECCV2012/GroundTruth_pngs_Image2.zip",
-        "http://people.kyb.tuebingen.mpg.de/rolfk/BenchmarkECCV2012/GroundTruth_pngs_Image3.zip",
-        "http://people.kyb.tuebingen.mpg.de/rolfk/BenchmarkECCV2012/GroundTruth_pngs_Image4.zip",
-        "http://people.kyb.tuebingen.mpg.de/rolfk/BenchmarkECCV2012/BlurryImages.zip",
+        "https://huggingface.co/datasets/deepinv/Kohler/resolve/main/GroundTruth_pngs_Image1.zip",
+        "https://huggingface.co/datasets/deepinv/Kohler/resolve/main/GroundTruth_pngs_Image2.zip",
+        "https://huggingface.co/datasets/deepinv/Kohler/resolve/main/GroundTruth_pngs_Image3.zip",
+        "https://huggingface.co/datasets/deepinv/Kohler/resolve/main/GroundTruth_pngs_Image4.zip",
+        "https://huggingface.co/datasets/deepinv/Kohler/resolve/main/BlurryImages.zip",
     )
 
     # The checksums are used to verify the integrity of the downloaded
@@ -125,10 +125,10 @@ class Kohler(ImageDataset):
 
     def __init__(
         self,
-        root: str | Path = None,
+        root: str | Path | None = None,
         frames: int | str | list[int | str] = "middle",
         ordering: str = "printout_first",
-        transform: Callable = None,
+        transform: Callable | None = None,
         download: bool = False,
         use_dict_output: bool = False,
     ) -> None:
@@ -142,7 +142,9 @@ class Kohler(ImageDataset):
             self.download(self.root)
 
     @classmethod
-    def download(cls, root: str | Path = None, remove_finished: bool = False) -> None:
+    def download(
+        cls, root: str | Path | None = None, remove_finished: bool = False
+    ) -> None:
         """Download the dataset.
 
         :param Union[str, pathlib.Path] root: Root directory of the dataset.
@@ -193,8 +195,8 @@ class Kohler(ImageDataset):
             printout_index = index // 12 + 1
             trajectory_index = index % 12 + 1
         elif self.ordering == "trajectory_first":
-            printout_index = index % 12 + 1
-            trajectory_index = index // 12 + 1
+            printout_index = index % 4 + 1
+            trajectory_index = index // 4 + 1
         else:
             raise ValueError(f"Unsupported ordering: {self.ordering}")
         x, y = self.get_item(printout_index, trajectory_index, frames=self.frames)
