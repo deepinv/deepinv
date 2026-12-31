@@ -64,6 +64,10 @@ These models can be set-up in one line and perform inference in another line:
      - Feedforward
      - Denoising
      - Fast
+   * - :class:`MoDL <deepinv.models.MoDL>` (see :ref:`sphx_glr_auto_examples_models_demo_modl_m4raw.py`)
+     - Unfolded (three cascades)
+     - :class:`MultiCoilMRI <deepinv.physics.MultiCoilMRI>`
+     - Medium
    * - :class:`DIRECTModel <deepinv.models.DIRECTModel>` (inc. pretrained Joint IC-Net, recurrent VarNet, XPDNet, KIKI-Net, vSHARP)
      - Feedforward
      - :class:`MultiCoilMRI <deepinv.physics.MultiCoilMRI>`
@@ -86,7 +90,7 @@ For each model (:class:`Denoiser <deepinv.models.Denoiser>` or :class:`Reconstru
 associated reference and relevant details. All pretrained weights are hosted on
 `HuggingFace <https://huggingface.co/deepinv>`_.
 
-Click on the model name to learn more about the type of model and use `pretrained=True` to use the pretrained weights.
+Click on a model name for its supported ``pretrained`` options.
 
 .. list-table:: Summary of pretrained weights
    :widths: 20 5 25
@@ -169,3 +173,9 @@ Click on the model name to learn more about the type of model and use `pretraine
      - Reconstructor
      - Weights from `Pourya et al. <https://arxiv.org/abs/2502.04079>`_ trained on grayscale and color denoising.
        Pretrained weights from `DEAL github repository <https://github.com/mehrsapo/DEAL/tree/main>`_.
+   * - :class:`deepinv.models.MoDL`
+     - Reconstructor
+     - ``pretrained="m4raw_t2_multicoil_r4"`` loads a three-cascade model trained with DeepInverse on the first T2 acquisition
+       from each of the 128 participants in the `M4Raw training split <https://huggingface.co/datasets/mylyu/M4Raw_brain/tree/46cb84455c0d6653b3b4afe27d56b10fbd4cd424>`_
+       (0.3 T, four coils). Training retained 49 of 195 acquired phase-encoding lines per slice (approximately 4× acceleration).
+       See :ref:`sphx_glr_auto_examples_models_demo_modl_m4raw.py` for coil calibration and intensity scaling.

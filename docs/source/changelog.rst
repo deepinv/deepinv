@@ -22,6 +22,7 @@ New Features
 - Add dtype attribute to :class:`deepinv.utils.TensorList` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add stagnation tolerance to all linear solvers, default via precision-type (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Add :class:`deepinv.utils.TensorList` support to :func:`deepinv.optim.linear.conjugate_gradient` and :func:`deepinv.optim.linear.lsqr` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Add pretrained :class:`deepinv.models.MoDL` weights for four-coil M4Raw T2 brain MRI (by `Samson Ajadalu`_).
 
 Changed
 ^^^^^^^
@@ -824,3 +825,4 @@ Changed
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
 .. _Alex Chudasama: https://github.com/AlexStillAlex
+.. _Samson Ajadalu: https://github.com/SamsonAjadalu

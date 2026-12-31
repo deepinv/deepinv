@@ -1061,6 +1061,124 @@ def test_time_agnostic_net():
     assert x_net.shape == y.shape
 
 
+@torch.no_grad()
+def test_modl_pretrained(device):
+    """Check full-state loading and batch independence without a download."""
+    torch.manual_seed(0)
+    source = dinv.models.MoDL(apply_denoiser_first=True)
+    source.params_algo["stepsize"][0].fill_(0.75)
+    with patch(
+        "deepinv.models.modl.load_state_dict_from_url", return_value=source.state_dict()
+    ) as load:
+        model = dinv.models.MoDL(
+            pretrained="m4raw_t2_multicoil_r4", apply_denoiser_first=True
+        )
+    load.assert_called_once()
+    assert not model.training
+    torch.testing.assert_close(model.state_dict(), source.state_dict())
+    model.to(device)
+
+    physics, _, _, _ = find_operator("MultiCoilMRI", device, imsize=(2, 32, 32))
+    phantom = dinv.utils.phantoms.generate_shepp_logan(32, channels=2).to(device)
+    x = torch.stack([phantom, phantom.rot90(dims=(-2, -1))])
+    mask = torch.zeros(32, 32, device=device)
+    mask[:, ::4] = 1
+    mask[:, 14:18] = 1
+    y = physics.A(x, mask=mask)
+    out = model(y, physics)
+    assert out.shape == x.shape
+    assert torch.isfinite(out).all()
+    separate = torch.cat([model(sample, physics) for sample in y.split(1)])
+    torch.testing.assert_close(out, separate, atol=1e-5, rtol=1e-4)
+
+
+@torch.no_grad()
+def test_modl_m4raw_psnr(device):
+    """Check the trained preset on two M4Raw slices with measured calibration."""
+    import h5py
+
+    url = (
+        "https://huggingface.co/datasets/mylyu/M4Raw_brain/resolve/"
+        "46cb84455c0d6653b3b4afe27d56b10fbd4cd424/multicoil_val/2022061203_T201.h5"
+    )
+    with h5py.File(dinv.utils.load_url(url), "r") as f:
+        kspace = torch.from_numpy(f["kspace"][8:10])
+        target = torch.from_numpy(f["reconstruction_rss"][8:10])[:, None].to(device)
+
+    # Exclude padding and keep 24 central and 25 outer columns per slice.
+    center = slice(116, 140)
+    mask = torch.zeros_like(kspace[:, :1].real)
+    mask[..., center] = 1
+    available = torch.any(kspace != 0, dim=(1, 2))
+    available[:, center] = False
+    rng = torch.Generator().manual_seed(42)
+    for item, support in zip(mask, available, strict=True):
+        outer = support.nonzero().flatten()
+        item[..., outer[torch.randperm(len(outer), generator=rng)[:25]]] = 1
+    measured = kspace * mask
+
+    # The checkpoint uses a windowed central square for both maps and scale.
+    window = torch.hann_window(24, periodic=False)
+    acs = torch.zeros_like(measured)
+    acs[..., center, center] = measured[..., center, center] * torch.outer(
+        window, window
+    )
+    low = dinv.physics.MultiCoilMRI.ifft(acs)
+    rss = torch.linalg.vector_norm(low, dim=1, keepdim=True).clamp_min(1e-8)
+    scale = rss.amax(dim=(-2, -1), keepdim=True)
+    physics = dinv.physics.MultiCoilMRI(
+        mask=mask.to(device),
+        coil_maps=(low / rss).to(device),
+        device=device,
+        max_iter=30,
+        tol=1e-5,
+    )
+    y = physics.from_torch_complex(measured / scale).to(device)
+    model = dinv.models.MoDL(
+        pretrained="m4raw_t2_multicoil_r4", apply_denoiser_first=True
+    ).to(device)
+    output = model(y, physics)
+    assert output.shape == (2, 2, *target.shape[-2:])
+    estimate = torch.linalg.vector_norm(output, dim=1, keepdim=True)
+    zero_fill = physics.A_adjoint(y, rss=True)
+    target = target / scale.to(device)
+    psnr = dinv.metric.PSNR(max_pixel=None)
+    scores = psnr(estimate, target)
+    baseline = psnr(zero_fill, target)
+    assert torch.all(scores > baseline), f"MoDL {scores} vs zero-filled RSS {baseline}"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"num_iter": 2},
+        {"apply_denoiser_first": False},
+        {"denoiser": torch.nn.Identity()},
+    ],
+)
+def test_modl_incompatible_weights(kwargs):
+    with pytest.raises(ValueError, match="M4Raw"):
+        dinv.models.MoDL(pretrained="m4raw_t2_multicoil_r4", **kwargs)
+
+
+def test_modl_local_weights(tmp_path):
+    custom = dinv.models.MoDL(num_iter=2, apply_denoiser_first=False)
+    assert custom.training
+    path = tmp_path / "custom.pth"
+    torch.save(custom.state_dict(), path)
+    restored = dinv.models.MoDL(
+        num_iter=2, apply_denoiser_first=False, pretrained=str(path)
+    )
+    assert not restored.training
+    torch.testing.assert_close(custom.state_dict(), restored.state_dict())
+    with pytest.raises(TypeError, match="pretrained"):
+        dinv.models.MoDL(pretrained=True)
+    with pytest.raises(FileNotFoundError, match="m4raw_t2_multicoil_r4"):
+        dinv.models.MoDL(pretrained=tmp_path / "missing.pth", apply_denoiser_first=True)
+    with pytest.raises(RuntimeError, match="Missing key"):
+        dinv.models.MoDL(pretrained=path, apply_denoiser_first=True)
+
+
 @pytest.mark.parametrize("varnet_type", ("varnet", "e2e-varnet", "modl"))
 def test_varnet(varnet_type, device):
     torch.manual_seed(0)  # set seed for reproducibility
