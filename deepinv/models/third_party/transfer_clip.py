@@ -106,7 +106,7 @@ class TransferCLIP(Denoiser):
         if pretrained in weights:
             # TODO: upload the weights to HuggingFace and check this URL.
             name = weights[pretrained]
-            url = get_weights_url(model_name="transfer_clip", file_name=name)
+            url = get_weights_url(model_name="TransferClip", file_name=name)
             ckpt = load_state_dict_from_url(
                 url, map_location=lambda storage, loc: storage, file_name=name
             )
