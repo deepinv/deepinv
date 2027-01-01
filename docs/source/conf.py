@@ -444,6 +444,7 @@ llms_txt_suppress_unknown_node_warnings = [
     "admonition",
     "PassthroughTextElement",
     "citation",
+    "meta",
 ]
 
 # Custom sort key above throws new warning in Sphinx 7.3.0, so ignore this. See https://github.com/sphinx-doc/sphinx/issues/12300
@@ -488,6 +489,7 @@ html_static_path = ["_static"]
 html_css_files = ["custom.css"]
 html_js_files = ["main.js"]
 html_sidebars = {  # pages with no sidebar
+    "index": [],
     "changelog": [],
     "contributing": [],
     "finding_help": [],
@@ -495,6 +497,7 @@ html_sidebars = {  # pages with no sidebar
     "auto_examples/*/*": ["sidebar-collapse", "sidebar-tag-filter", "sidebar-nav-bs"],
 }
 html_theme_options = {
+    "github_url": "https://github.com/deepinv/deepinv",
     "logo": {
         "image_light": "figures/deepinv_logolarge.png",
         "image_dark": "figures/logo_large_dark.png",
