@@ -1673,6 +1673,26 @@ def test_phase_retrieval_Avjp(device):
     assert torch.isclose(grad_value[0], jvp_value, rtol=1e-5).all()
 
 
+@pytest.mark.parametrize("output_size", [(1, 5, 7), (1, 8, 8), (1, 11, 12)])
+def test_structured_random_2d_measures_every_pixel(output_size, device):
+    r"""
+    For 2D signals, the default StructuredRandom operator mixes both spatial dimensions,
+    so with cropping (undersampling) or zero-padding (oversampling) every pixel of the
+    image still contributes to the measurements, and the operator stays adjoint.
+    """
+    img_size = (1, 8, 8)
+    rng = torch.Generator(device).manual_seed(0)
+    physics = dinv.physics.StructuredRandom(
+        img_size=img_size, output_size=output_size, device=device, rng=rng
+    )
+    # Image of each pixel (one-hot basis), as a batch
+    basis = torch.eye(64, device=device).reshape(64, *img_size)
+    y = physics.A(basis)
+    assert y.shape[1:] == output_size
+    assert (y.flatten(1).abs().sum(dim=1) > 0).all()
+    assert physics.adjointness_test(basis[:1], num_samples=4) < 1e-3
+
+
 def test_linear_physics_Avjp(device, rng):
     r"""
     Tests if the gradient computed with A_vjp method of linear physics is consistent with the autograd gradient.

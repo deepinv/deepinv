@@ -1,5 +1,6 @@
 from __future__ import annotations
 import math
+from functools import partial
 from deepinv.physics.functional import dst1
 import numpy as np
 import torch
@@ -149,12 +150,18 @@ class StructuredRandom(LinearPhysics):
         self.n_layers = n_layers
         self.transform_func = transform_func
         self.transform_func_inv = transform_func_inv
+        if self.mode is not None:
+            if transform_func is dst1:
+                self.transform_func = partial(dst1, dim=(-2, -1))
+            if transform_func_inv is dst1:
+                self.transform_func_inv = partial(dst1, dim=(-2, -1))
 
         if diagonals is None:
+            diagonal_size = output_size if self.mode == "oversampling" else img_size
             diagonals = torch.stack(
                 [
                     generate_diagonal(
-                        shape=img_size,
+                        shape=diagonal_size,
                         mode="rademacher",
                         dtype=torch.float,
                         generator=rng,

@@ -53,6 +53,7 @@ Fixed
 - Fix :func:`deepinv.optim.linear.least_squares` silently ignoring the regularization ``gamma`` and prior ``z`` for square operators (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix ``tol`` getting set to 0 when ``b=0`` in :func:`deepinv.optim.linear.bicgstab` (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
 - Fix zero-initialisation in :func:`deepinv.optim.linear.lsqr` when ``x0`` is a scalar (:gh:`1277` by `Maurice Steinberg`_ and `Sebastian Neumayer`_)
+- Fix :class:`deepinv.physics.StructuredRandom` on 2D signals: the default DST-I now mixes both spatial dimensions, so cropping (undersampling) no longer leaves whole image rows unmeasured, and the default diagonals are sized for zero-padding (oversampling), which previously raised a shape error (:gh:`1535` by `Arash Parsa`_)
 
 
 v0.4.3
@@ -824,3 +825,4 @@ Changed
 .. _Sebastian Eberle: https://github.com/sebaseb98
 .. _digvijaysing: https://github.com/itsDigvijaysing
 .. _Alex Chudasama: https://github.com/AlexStillAlex
+.. _Arash Parsa: https://github.com/arashmparsa
