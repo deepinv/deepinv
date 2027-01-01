@@ -268,8 +268,7 @@ Some predefined optimizers are provided:
        | :math:`x_{k+1} = \nabla h^*(\nabla h(x_k) - \gamma v_{k})`
 
    * - :class:`deepinv.optim.PMD`
-     - | :math:`v_{k} = \nabla f(x_k) + \lambda \nabla \reg{x_k}`
-       | :math:`u_{k} = \nabla h^*(\nabla h(x_k) - \gamma v_{k})`
+       | :math:`u_{k} = \nabla h^*(\nabla h(x_k) - \gamma \nabla f(x_k))`
        | :math:`x_{k+1} = \operatorname{prox^h}_{\gamma \lambda \regname}(u_k)`
 
    * - :class:`deepinv.optim.SIRT`
