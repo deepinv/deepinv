@@ -977,7 +977,7 @@ def download_flickr2khr(tmp_path_factory):
                 Path,
                 "glob",
                 side_effect=lambda p: (
-                    [] if p[-3:] != "png" else [f"{i}_HR.png" for i in range(1, 101)]
+                    [] if p[-3:] != "png" else [f"{i}_HR.png" for i in range(1, 2651)]
                 ),
             ),  # Only patch globbing pngs
             patch.object(PIL.Image, "open", return_value=get_dummy_pil_png_image()),
@@ -999,7 +999,7 @@ def test_load_Flickr2kHR_dataset(download_flickr2khr, use_dict_output):
                 transform=totensor,
                 use_dict_output=use_dict_output,
             ),
-            length=100,
+            length=2650,
             dtype=dtype,
             allow_non_tensor=not totensor,
         )
@@ -1288,7 +1288,7 @@ def download_Kohler(tmp_path_factory):
             yield "/dummy"
 
 
-@pytest.mark.parametrize("frames", ["middle", "first", "last", "all", 0, -1])
+@pytest.mark.parametrize("frames", ["middle", "first", "last", "all", 1, 198])
 @pytest.mark.parametrize("ordering", ["printout_first", "trajectory_first"])
 @pytest.mark.parametrize("use_dict_output", [False], indirect=True)
 def test_load_Kohler_dataset(download_Kohler, frames, ordering, use_dict_output):
